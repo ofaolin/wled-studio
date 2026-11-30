@@ -1,0 +1,10 @@
+services:
+  wled-studio:
+    image: ghcr.io/ofaolin/wled-studio:latest
+    # build: .            # or build it yourself from this folder
+    container_name: wled-studio
+    restart: unless-stopped
+    environment:
+      WLED_HOST: 192.168.1.50   # your WLED controller (host or host:port)
+    ports:
+      - "8080:80"               # then open http://<this machine>:8080/studio/
