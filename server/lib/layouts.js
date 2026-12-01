@@ -45,6 +45,14 @@ export function validateLayout(l) {
   return { ...l, name, canvas, background: l.background ?? null, runs, sections };
 }
 
+// updatedAt is the layout's version: never the same twice, even within a millisecond
+function nextStamp(prev) {
+  let t = Date.now();
+  const p = prev ? Date.parse(prev) : NaN;
+  if (Number.isFinite(p) && t <= p) t = p + 1;
+  return new Date(t).toISOString();
+}
+
 export const layoutControllers = l => [...new Set([...(l.runs || []), ...(l.sections || [])].map(x => x.controllerId).filter(x => typeof x === "string"))];
 
 export class Layouts {
@@ -72,12 +80,17 @@ export class Layouts {
     this.emit("layouts", { id: l.id });
     return l;
   }
-  async put(id, body) {
+  // ifMatch: the updatedAt the client's copy is based on. When given, the write
+  // only happens if the layout is still at that version (checked inside the
+  // store's write, so two devices saving at once can't both win): else 409.
+  async put(id, body, { ifMatch = null } = {}) {
     if (!ID_RE.test(id)) throw new HttpError(400, "invalid layout id");
     const v = validateLayout(body);
     const l = await this.store.update(d => {
       const i = d.layouts.findIndex(x => x.id === id);
-      const l = { ...v, id, updatedAt: new Date().toISOString() };
+      const cur = i >= 0 ? d.layouts[i].updatedAt : null;
+      if (ifMatch && cur !== ifMatch) throw new HttpError(409, "this layout was changed on another device", { updatedAt: cur });
+      const l = { ...v, id, updatedAt: nextStamp(cur) };
       if (i < 0) {
         if (d.layouts.length >= 200) throw new HttpError(400, "too many layouts (max 200)");
         d.layouts.push(l);

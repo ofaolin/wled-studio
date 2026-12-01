@@ -169,6 +169,8 @@ GET    /api/ha/entities?domain=switch,light,input_boolean → { entities: [{ ent
 
 GET    /api/layouts                        → { layouts: [{id, name, updatedAt, controllers:[ids]}] }
 GET    /api/layouts/:id | PUT /api/layouts/:id (full Layout) | POST /api/layouts | DELETE /api/layouts/:id
+                                    PUT takes If-Match: "<updatedAt the edit is based on>" → 409 { error, updatedAt }
+                                    if it was saved elsewhere meanwhile (atomic; without the header: last write wins)
 
 GET    /api/events                         Server-Sent Events (see below)
 ```

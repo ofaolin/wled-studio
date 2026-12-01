@@ -362,7 +362,10 @@ export function createApp(opts = {}) {
       }
       if (seg.length === 2) {
         if (m === "GET") return ok(layouts.get(b));
-        if (m === "PUT") return ok(await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES)));
+        if (m === "PUT") {
+          const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
+          return ok(await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
+        }
         if (m === "DELETE") { await layouts.remove(b); return ok({ ok: true }); }
         return notAllowed();
       }
