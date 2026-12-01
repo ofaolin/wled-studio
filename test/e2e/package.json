@@ -1,0 +1,14 @@
+{
+  "name": "wled-studio-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:fast": "playwright test --grep-invert @soak",
+    "soak": "playwright test --grep @soak",
+    "perf": "playwright test --grep @perf"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}
