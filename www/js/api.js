@@ -69,7 +69,8 @@ export const api = {
     update: (id, body) => patch(`/api/controllers/${enc(id)}`, body),
     remove: id => del(`/api/controllers/${enc(id)}`),
     reorder: ids => post("/api/controllers/reorder", { ids }),
-    status: id => get(`/api/controllers/${enc(id)}/status`),
+    /** refresh: poll the controller first instead of returning the last known status */
+    status: (id, { refresh = false } = {}) => get(`/api/controllers/${enc(id)}/status${refresh ? "?refresh=1" : ""}`, { timeout: refresh ? 20000 : 10000 }),
     /** orchestrated power (outlet + WLED); can take a while when booting */
     power: (id, on) => post(`/api/controllers/${enc(id)}/power`, { on: !!on }, { timeout: 120000 }),
   },

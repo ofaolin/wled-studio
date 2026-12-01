@@ -143,6 +143,7 @@ function makeCard(ctl) {
         <output class="tnum small dim">—</output>
       </div>
       <div class="ctl-presets" aria-label="Quick presets"></div>
+      <div class="ctl-offline" hidden></div>
     </div>
     <div class="card-foot">
       <a class="btn btn-sm btn-primary" data-studio>${icon("palette")}<span>Open studio</span></a>
@@ -185,6 +186,7 @@ function makeCard(ctl) {
   }
   function renderPresets() {
     const box = q(".ctl-presets");
+    box.hidden = !!st && !online();
     if (!online() || !presets) {
       // never a skeleton that hangs around: loading, an error with a retry, or nothing
       box.innerHTML = !online() ? "" : presetsError ? `<span class="small dim">Couldn't load scenes.</span> <button type="button" class="btn btn-xs btn-ghost" data-reload>${icon("refresh")}<span>Retry</span></button>`
@@ -198,6 +200,24 @@ function makeCard(ctl) {
     box.innerHTML = list.map(p => `<button type="button" class="chip" data-ps="${p.id}" aria-pressed="${p.id === cur}" title="${esc(p.playlist ? "Playlist: " : "Scene: ")}${esc(p.name)}">${p.playlist ? icon("list") : ""}<span>${esc(p.name)}</span></button>`).join("")
       + (presets.length > 6 ? `<a class="chip" href="studio.html?c=${encodeURIComponent(ctl.id)}" title="All scenes and playlists in the studio">+${presets.length - 6}</a>` : "")
       || `<span class="small dim">No scenes yet: build one in the studio.</span>`;
+  }
+  // an offline card says why and what to do, instead of an empty body
+  function renderOffline(state) {
+    const box = q(".ctl-offline"), s = st;
+    const show = !!s && !s.online && !pending && (state === "offline" || state === "off");
+    box.hidden = !show;
+    if (!show) { box.innerHTML = ""; return; }
+    const outletOff = c.outlet && s.outlet?.state === "off";
+    const text = outletOff ? "Its outlet is switched off. Turn it on with the switch above; it takes a few seconds to boot."
+      : `Can't reach it at ${c.host}. Check that it's plugged in and on the Wi-Fi.`;
+    if (box.dataset.text === text) return;
+    box.dataset.text = text;
+    box.innerHTML = `<span class="ctl-off-ic" aria-hidden="true">${icon(outletOff ? "plug" : "wifi-off", { size: 24 })}</span>
+      <span class="ctl-off-text">${esc(text)}</span>
+      ${outletOff ? "" : `<button class="btn btn-xs btn-subtle" type="button" data-recheck>${icon("refresh")}<span>Check again</span></button>`}`;
+    box.querySelector("[data-recheck]")?.addEventListener("click", e => withBusy(e.currentTarget, api.controllers.status(c.id, { refresh: true })
+      .then(x => { if (x?.id) api_.setStatus(x); if (!x?.online) toast(`${c.name} still isn't answering`, { kind: "error" }); })
+      .catch(err => toast(`${c.name}: ${err.message}`, { kind: "error" }))));
   }
   function renderChips() {
     const box = q(".ctl-chips"), s = st, chips = [];
@@ -246,6 +266,8 @@ function makeCard(ctl) {
     q("[data-studio]").href = "studio.html?c=" + encodeURIComponent(c.id);
     q("[data-wled]").href = "http://" + c.host + "/";
     q(".ctl-bri").hidden = !s?.online;
+    q(".ctl-strip").hidden = !!s && !s.online && !pending && power !== "booting";
+    renderOffline(state);
     renderChips(); renderPresets(); renderNote();
   }
   // power, optimistic

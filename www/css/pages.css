@@ -41,6 +41,10 @@
 .ctl-presets .chip { max-width: 100%; }
 .ctl-presets .chip span { max-width: 150px; }
 .ctl-card .card-foot { position: relative; z-index: 1; }
+.ctl-offline { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: var(--s3); border: 1px dashed var(--line-strong); border-radius: var(--r); background: #0000001f; }
+.ctl-off-ic { color: var(--faint); grid-row: span 2; display: grid; place-items: center; }
+.ctl-off-text { color: var(--dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.ctl-offline .btn { justify-self: start; }
 .ctl-card.is-skeleton { min-height: 260px; }
 .ctl-card.is-skeleton .ctl-head { justify-content: space-between; align-items: center; }
 .dash-empty { padding: var(--s7) var(--s5) calc(var(--s7) + 8px); }
