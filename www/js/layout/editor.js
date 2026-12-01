@@ -40,13 +40,13 @@ try { Object.assign(S.prefs, JSON.parse(localStorage.getItem(LS_PREFS) || "{}"))
 const savePrefs = () => { try { localStorage.setItem(LS_PREFS, JSON.stringify(S.prefs)); } catch {} };
 
 // ------------------------------------------------------------ api
-async function api(path, { method = "GET", body, timeout = 15000 } = {}) {
+async function api(path, { method = "GET", body, timeout = 15000, headers = {} } = {}) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
   try {
-    const r = await fetch(path, { method, signal: ctl.signal, headers: body !== undefined ? { "Content-Type": "application/json" } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const r = await fetch(path, { method, signal: ctl.signal, headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers }, body: body !== undefined ? JSON.stringify(body) : undefined });
     const txt = await r.text();
     let data = null; try { data = txt ? JSON.parse(txt) : null; } catch {}
-    if (!r.ok) { const e = new Error(data?.error || `${r.status} ${r.statusText || "error"}`); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(data?.error || `${r.status} ${r.statusText || "error"}`); e.status = r.status; e.data = data; throw e; }
     return data;
   } catch (e) {
     if (e.name === "AbortError") throw new Error("timed out");
@@ -230,19 +230,20 @@ async function save() {
   const L = S.layout;
   saving = true; isDirty = false; setSave("saving");
   try {
-    // conflict check: has someone else saved this layout since we loaded it?
-    const list = await api("/api/layouts");
-    const srv = list?.layouts?.find(x => x.id === L.id);
-    if (srv && S.base && srv.updatedAt && srv.updatedAt !== S.base && !S.forceSave) {
-      isDirty = true; setSave("conflict", "Changed elsewhere");
+    // conflict check, atomic on the server: If-Match the version we loaded → 409 if someone else saved since
+    const body = { ...L }; delete body.updatedAt;
+    const headers = S.base && !S.forceSave ? { "If-Match": '"' + S.base + '"' } : {};
+    let res;
+    try { res = await api(`/api/layouts/${encodeURIComponent(L.id)}`, { method: "PUT", body, headers, timeout: 30000 }); }
+    catch (e) {
+      if (e.status !== 409) throw e;
+      isDirty = true; writeDraft(); setSave("conflict", "Changed elsewhere");   // the local edit is kept
       showBanner("conflict", "This layout was changed on another device while you were editing.", [
         ["Keep mine", () => { S.forceSave = true; hideBanner(); scheduleSave(0); }],
         ["Load theirs", async () => { hideBanner(); clearDraft(L.id); isDirty = false; await openLayout(L.id); }],
       ]);
       return;
     }
-    const body = { ...L }; delete body.updatedAt;
-    const res = await api(`/api/layouts/${encodeURIComponent(L.id)}`, { method: "PUT", body, timeout: 30000 });
     S.base = res?.updatedAt || S.base; S.forceSave = false; saveFails = 0;
     const item = S.list.find(x => x.id === L.id); if (item) { item.name = L.name; item.updatedAt = S.base; }
     if (!isDirty) { clearDraft(L.id); setSave("saved"); }
