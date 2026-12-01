@@ -298,7 +298,10 @@ wasm engine). Plus emulator-only admin routes:
 
 ```
 POST /__emu/power  { on }  → off: drop every connection except /__emu/* (as if unplugged); on: "boot" after 2 s (state reset, files kept)
-GET  /__emu/state          → internal state for tests
+GET  /__emu/state          → internal state for tests (stats: requests, byPath, inflight,
+                              maxInflight = most HTTP requests answered at once, maxConnections, wsUpgrades, refused, whileOff = requests/upgrades while unplugged;
+                              events: [{at, ev: "on"|"off"|"power-off"|"power-on"|"booted"}], last 200)
+POST /__emu/stats/reset    → zero the stats
 ```
 
 `emu/ha-mock.js --port 9200 --token test --link switch.roof_outlet=http://127.0.0.1:9101 ...`

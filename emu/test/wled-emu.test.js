@@ -226,3 +226,47 @@ test("flaky mode: 503s, latency, max ~4 connections", async () => {
     socks.forEach(x => x.s.destroy());
   } finally { await f.close(); }
 });
+
+test("stats: concurrent requests, per-path counts, reset", async () => {
+  await fetch(base + "/__emu/stats/reset", { method: "POST" });
+  await Promise.all([1, 2, 3].map(() => fetch(base + "/json/info").then(r => r.arrayBuffer())));
+  await fetch(base + "/json/state").then(r => r.arrayBuffer());
+  const st = (await j("/__emu/state")).body.stats;
+  assert.equal(st.byPath["/json/info"], 3);
+  assert.equal(st.byPath["/json/state"], 1);
+  assert.ok(st.maxInflight >= 1 && st.maxInflight <= 3);
+  assert.equal(st.inflight, 0);
+  assert.ok(st.maxConnections >= 1);
+  await fetch(base + "/__emu/stats/reset", { method: "POST" });
+  const z = (await j("/__emu/state")).body.stats;
+  assert.equal(z.requests, 0); assert.deepEqual(z.byPath, {}); assert.equal(z.maxInflight, 0);
+});
+
+test("events: on/off and power transitions are logged in order", async () => {
+  const n0 = (await j("/__emu/state")).body.events.length;
+  await j("/json/state", { on: false });
+  await j("/json/state", { on: true });
+  const ev = (await j("/__emu/state")).body.events.slice(n0).map(e => e.ev);
+  assert.deepEqual(ev, ["off", "on"]);
+});
+
+test("ha-mock: /__mock/fail fails the next N calls, status 0 clears", async () => {
+  const { createHaMock } = await import("../ha-mock.js");
+  const m = createHaMock({ token: "t" });
+  const port = await m.listen(0, "127.0.0.1");
+  const u = `http://127.0.0.1:${port}`, auth = { headers: { authorization: "Bearer t" } };
+  const fail = b => fetch(u + "/__mock/fail", { method: "POST", body: JSON.stringify(b) });
+  try {
+    await fail({ status: 502, count: 2 });
+    assert.equal((await fetch(u + "/api/", auth)).status, 502);
+    assert.equal((await fetch(u + "/api/", auth)).status, 502);
+    assert.equal((await fetch(u + "/api/", auth)).status, 200);
+    await fail({ status: 500, count: 100 });
+    assert.equal((await fetch(u + "/api/", auth)).status, 500);
+    await fail({ status: 0 });
+    assert.equal((await fetch(u + "/api/", auth)).status, 200);
+    await fail({});
+    assert.equal((await fetch(u + "/api/", auth)).status, 500);
+    assert.equal((await fetch(u + "/api/", auth)).status, 200);
+  } finally { await m.close(); }
+});

@@ -13,7 +13,7 @@
 // API: /json, /json/state (GET/POST), /json/info, /json/si, /json/eff, /json/fxdata,
 // /json/pal, /json/palx?page=n, /json/nodes, /json/cfg, /cfg.json, /presets.json,
 // POST /upload (multipart), GET /<file>, /ws (state+info pushes, {"lv":true} live view).
-// Admin: POST /__emu/power {on}, GET /__emu/state.
+// Admin: POST /__emu/power {on}, GET /__emu/state, POST /__emu/stats/reset.
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -121,12 +121,22 @@ export class VirtualWled {
     this.maxConn = maxConn ?? (flaky ? 4 : 64);
     this.power = true; this.booting = false;
     this.sockets = new Set(); this.ws = new Set(); this.liveClient = null;
-    this.stats = { requests: 0, refused: 0, errors503: 0, wsMessages: 0, liveFrames: 0 };
+    this.stats = this._freshStats();
     this.presets = {}; this.pmt = 0; this.pl = null; this.bootTime = Date.now();
+    this.events = [];          // [{ at, ev }] power-off | power-on | booted | on | off (last 200), for tests
     this.mac = crypto.createHash("md5").update(this.name + port).digest("hex").slice(0, 12);
   }
 
+  _event(ev) { this.events.push({ at: Date.now(), ev }); if (this.events.length > 200) this.events.shift(); }
+
   get url() { return `http://${this.host}:${this.port}`; }
+
+  // inflight/maxInflight: HTTP requests being answered at once (a real ESP32
+  // copes with very few); byPath: requests per path (no query); wsUpgrades.
+  _freshStats() {
+    return { requests: 0, refused: 0, errors503: 0, wsMessages: 0, liveFrames: 0, maxInflight: 0,
+      maxConnections: 0, wsUpgrades: 0, whileOff: 0, byPath: {}, since: new Date().toISOString() };
+  }
 
   async start() {
     if (!this.dataDir) this.dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wled-emu-"));
@@ -168,15 +178,18 @@ export class VirtualWled {
     clearTimeout(this.bootTimer);
     if (!on) {
       this.power = false; this.booting = false;
+      this._event("power-off");
       for (const w of this.ws) w.close(1006);
       this.ws.clear(); this.liveClient = null;
       for (const s of this.sockets) if (!s._emuAdmin) s.destroy();
       this.log(`wled-emu: ${this.name} powered off`);
     } else {
       this.booting = true;
+      this._event("power-on");
       this.bootTimer = setTimeout(async () => {
         try { await this._boot(); } catch (e) { this.log("boot failed: " + e.message); }
         this.power = true; this.booting = false;
+        this._event("booted");
         this.log(`wled-emu: ${this.name} booted`);
       }, BOOT_MS);
       this.bootTimer.unref?.();
@@ -188,6 +201,7 @@ export class VirtualWled {
     socket.on("error", () => {});
     if (this.sockets.size >= this.maxConn) { this.stats.refused++; socket.destroy(); return; }
     this.sockets.add(socket);
+    this.stats.maxConnections = Math.max(this.stats.maxConnections, this.sockets.size);
     socket.on("close", () => this.sockets.delete(socket));
   }
 
@@ -213,8 +227,14 @@ export class VirtualWled {
     const url = new URL(req.url || "/", "http://x");
     const p = url.pathname;
     if (p.startsWith("/__emu/")) { req.socket._emuAdmin = true; return this._admin(req, res, p); }
-    if (!this.serving) { req.socket.destroy(); return; }
+    if (!this.serving) { this.stats.whileOff++; req.socket.destroy(); return; }
     this.stats.requests++;
+    this.stats.byPath[p] = (this.stats.byPath[p] || 0) + 1;
+    this.inflight = (this.inflight || 0) + 1;
+    this.stats.maxInflight = Math.max(this.stats.maxInflight, this.inflight);
+    let counted = true;
+    const done = () => { if (counted) { counted = false; this.inflight--; } };
+    res.once("finish", done); res.once("close", done);
     if (this.flaky) {
       await sleep(50 + Math.random() * 350);
       if (!this.serving) { req.socket.destroy(); return; }
@@ -245,6 +265,10 @@ export class VirtualWled {
       return this._send(res, 200, { ok: true, on: this.power || this.booting, booting: this.booting });
     }
     if (p === "/__emu/state" && req.method === "GET") return this._send(res, 200, this.emuState());
+    if (p === "/__emu/stats/reset" && req.method === "POST") {
+      this.stats = this._freshStats(); this.stats.maxInflight = this.inflight || 0;
+      return this._send(res, 200, { ok: true });
+    }
     return this._send(res, 404, '{"error":"unknown emu route"}');
   }
 
@@ -252,7 +276,7 @@ export class VirtualWled {
     return {
       name: this.name, port: this.port, leds: this.leds, power: this.power, booting: this.booting, flaky: this.flaky,
       dataDir: this.dataDir, connections: this.sockets.size, wsClients: this.ws.size, liveClient: !!this.liveClient,
-      stats: this.stats, pmt: this.pmt, presetIds: Object.keys(this.presets).filter(k => k !== "0").map(Number),
+      events: this.events, stats: { ...this.stats, inflight: this.inflight || 0 }, pmt: this.pmt, presetIds: Object.keys(this.presets).filter(k => k !== "0").map(Number),
       playlist: this.pl ? { id: this.pl.id, index: this.pl.index, len: this.pl.entries.length, repeat: this.pl.repeat, end: this.pl.end } : null,
       state: this.serving ? this.stateJson() : null, engine: this.serving ? this.eng.info() : null,
     };
@@ -331,7 +355,7 @@ export class VirtualWled {
   // ---- state requests (HTTP POST /json/state and websocket) ----
   applyRequest(obj) {
     this.eng.render(Date.now());                      // bring the engine clock to "now" (transitions start now)
-    const before = JSON.stringify(this.eng.getState());
+    const s0 = this.eng.getState(), before = JSON.stringify(s0);
     const r = this.eng.setState(obj);
     if (!r.ok) return false;
     if (r.stopPlaylist) this.pl = null;
@@ -342,7 +366,9 @@ export class VirtualWled {
     if (r.preset) this.applyPreset(r.preset);
     else if (isObj(obj.playlist)) this.loadPlaylist(obj.playlist, 0);
     if (obj.np && this.pl) this.pl.advance = true;
-    if (JSON.stringify(this.eng.getState()) !== before) this.stateChanged();
+    const s1 = this.eng.getState();
+    if (JSON.stringify(s1) !== before) this.stateChanged();
+    if (s1.on !== s0.on) this._event(s1.on ? "on" : "off");
     return obj.v === true || obj.v === 1;
   }
 
@@ -505,7 +531,9 @@ export class VirtualWled {
   _onUpgrade(req, socket) {
     socket.on("error", () => {});
     const p = new URL(req.url || "/", "http://x").pathname;
+    if (!this.serving) this.stats.whileOff++;
     if (!this.serving || p !== "/ws") { socket.destroy(); return; }
+    this.stats.wsUpgrades++;
     if (this.ws.size >= 4 && this.flaky) { socket.destroy(); return; }
     const client = wsAccept(req, socket, (data, bin) => this._wsMessage(client, data, bin), () => {
       this.ws.delete(client);

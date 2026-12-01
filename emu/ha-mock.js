@@ -9,7 +9,8 @@
 // Every /api call needs "Authorization: Bearer <token>". Turning a linked
 // entity on/off POSTs { on } to <emulator>/__emu/power (if the emulator
 // isn't running that's logged and ignored).
-// Test helpers: GET /__mock/calls (service calls so far), POST /__mock/fail { status } (fail the next call).
+// Test helpers: GET /__mock/calls (service calls so far),
+// POST /__mock/fail { status, count = 1 } (fail the next `count` /api calls; status 0 or count 0 clears).
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +26,7 @@ export function createHaMock({ token = "test", links = {}, entities = DEFAULT_EN
   for (const id of Object.keys(links)) add(id);
   for (const id of entities) if (!states.has(id)) add(id);
   const calls = [];
-  let failNext = null;
+  let failNext = null, failCount = 0;
 
   async function powerEmu(entity, on) {
     const base = links[entity];
@@ -60,10 +61,16 @@ export function createHaMock({ token = "test", links = {}, entities = DEFAULT_EN
     const url = new URL(req.url, "http://x");
     const p = url.pathname;
     if (p === "/__mock/calls") return send(res, 200, { calls });
-    if (p === "/__mock/fail" && req.method === "POST") { failNext = (await readBody(req))?.status || 500; return send(res, 200, { ok: true }); }
+    if (p === "/__mock/fail" && req.method === "POST") {
+      const b = (await readBody(req)) || {};
+      failNext = b.status === 0 ? null : b.status || 500;
+      failCount = failNext ? (b.count === undefined ? 1 : Math.max(0, b.count | 0)) : 0;
+      if (!failCount) failNext = null;
+      return send(res, 200, { ok: true });
+    }
     if (!p.startsWith("/api")) return send(res, 404, { message: "Not found" });
     if (req.headers.authorization !== "Bearer " + token) return send(res, 401, { message: "401: Unauthorized" });
-    if (failNext) { const s = failNext; failNext = null; return send(res, s, { message: "mock failure" }); }
+    if (failNext) { const s = failNext; if (--failCount <= 0) failNext = null; return send(res, s, { message: "mock failure" }); }
 
     if (p === "/api/" && req.method === "GET") return send(res, 200, { message: "API running." });
     if (p === "/api/config" && req.method === "GET") return send(res, 200, { version: "2026.11.0-mock", location_name: "Mock Home", time_zone: process.env.TZ || "UTC", components: ["switch", "light", "input_boolean"] });
