@@ -6,7 +6,7 @@ import { icon, esc, h, toast, fmt, withBusy, confirmDialog } from "./ui.js";
 import { openControllerDialog } from "./controller-dialog.js";
 import { sunTimes } from "./sun.js";
 
-const main = mountShell({ page: "settings", title: "Settings" });
+const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant outlets and your location." });
 const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["location", "Location", "pin"], ["about", "About", "info"]];
 main.insertAdjacentHTML("beforeend", `
   <div class="settings">
@@ -83,7 +83,8 @@ async function loadControllers() {
     box.querySelector("[data-retry]").onclick = ev => withBusy(ev.currentTarget, loadControllers());
   }
 }
-function statusText(c) {
+function statusText(c) { return `<span class="ctl-st">${statusInner(c)}</span>`; }
+function statusInner(c) {
   const s = statuses[c.id];
   if (!s) return `<span class="status-dot" data-state="unknown"></span>Not checked yet`;
   if (s.online) return `<span class="status-dot" data-state="online"></span>Online${s.info?.ver ? " · WLED " + esc(s.info.ver) : ""}${s.info?.leds?.count ? " · " + s.info.leds.count + " LEDs" : ""}`;

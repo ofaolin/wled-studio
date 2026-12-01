@@ -69,6 +69,7 @@
 /* startup failure */
 .startup-error { margin-bottom: var(--s4); }
 .studio-unreachable #stage, .studio-unreachable .studio-grid { display: none; }
+.studio-unknown .sb-controls { display: none; }
 .studio-unreachable .sb-controls { opacity: .5; pointer-events: none; }
 
 /* ---------- the strips ---------- */

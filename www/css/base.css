@@ -161,6 +161,14 @@ kbd { padding: 1px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 .section-head h2 { font-size: var(--fs-lg); }
 .section-head .px-label { margin-top: 2px; }
 
+/* tablets: the full nav, the controller switcher and the status must fit on one line */
+@media (min-width: 761px) and (max-width: 1040px) {
+  .app-header-inner { gap: var(--s3); }
+  .nav-link { padding: 0 10px; gap: 6px; }
+  .conn .conn-text { display: none; }
+  .conn { padding: 0; width: 30px; justify-content: center; }
+  .page-studio .brand-word { display: none; }
+}
 @media (max-width: 760px) {
   .app-nav { display: none; }
   .page-studio .brand-word { display: none; }

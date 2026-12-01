@@ -102,6 +102,15 @@ function showStartupError(e) {
   if (!e) { box.hidden = true; return; }
   const off = !!e.poweredOff;
   box.hidden = false;
+  if (CTL_UNKNOWN) {
+    box.querySelector("[data-title]").textContent = "This controller isn't in the studio";
+    box.querySelector("[data-msg]").textContent = "It may have been removed. Pick another one on the dashboard, or add it in Settings.";
+    box.querySelector("[data-power]").hidden = true; $("#startup-retry").hidden = true;
+    box.querySelector('a[href="index.html"]')?.classList.add("btn-primary");
+    $("#status").textContent = "No controller with this id"; $("#status").classList.remove("err");
+    document.body.classList.add("studio-unknown");
+    return;
+  }
   box.querySelector("[data-msg]").textContent = off
     ? "Its outlet is switched off. Turn it on to start the controller (it takes a few seconds to boot)."
     : "The controller didn't answer: " + e.message + ". Check that it's plugged in and on the Wi-Fi.";
@@ -176,7 +185,7 @@ async function loadWasmSim() {
 
 // Controller name / WLED UI link (server mode), then start
 const CTL_NAME_EL = $("#ctlname");
-let CTL_NAME = qhost || "";
+let CTL_NAME = qhost || "", CTL_UNKNOWN = false;
 (async () => {
   if (SERVER_MODE && !CID) {      // studio.html without ?c=: open the first controller, or go to the dashboard
     try {
@@ -194,7 +203,7 @@ let CTL_NAME = qhost || "";
         CTL_NAME = c.name; CTL_NAME_EL.textContent = c.name;
         document.documentElement.style.setProperty("--ctl", c.color || "#6aa8ff");
         $("#wledui").href = "http://" + c.host + "/";
-      } else if (r.ok) { CTL_NAME_EL.textContent = "Unknown controller"; }
+      } else if (r.ok) { CTL_NAME_EL.textContent = "Unknown controller"; CTL_UNKNOWN = true; }
     } catch {}
   } else CTL_NAME_EL.textContent = qhost;
   start();

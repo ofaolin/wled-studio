@@ -76,6 +76,11 @@
 .house-invite-text span { color: var(--dim); font-size: var(--fs-sm); }
 .house-invite-actions { display: flex; align-items: center; gap: var(--s1); flex: none; }
 @media (max-width: 560px) {
+  .house-head { flex-wrap: nowrap; gap: var(--s2); }
+  .house-head .px-label { display: none; }
+  .house-pick { max-width: none; flex: 1; }
+  .house-pick .select { height: 32px; font-size: var(--fs-sm); width: 100%; }
+  .house-head .spacer { display: none; }
   .house-stage { margin: var(--s2) var(--s3) 0; }
   .house-legend { padding: var(--s3); gap: 6px 14px; }
   .house-invite { flex-wrap: wrap; }
@@ -178,6 +183,8 @@
 .ctl-row + .ctl-row { border-top: 1px solid var(--line); }
 .ctl-row .swatch { width: 12px; height: 28px; border-radius: 3px; }
 .ctl-row .list-item-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; white-space: normal; }
+.ctl-row .ctl-st { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ctl-row .ctl-st .status-dot { flex: none; }
 .ctl-row .row-actions { display: flex; align-items: center; gap: 4px; }
 .ctl-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .ctl-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
