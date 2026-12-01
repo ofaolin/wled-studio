@@ -30,20 +30,33 @@
 		root * /srv
 		file_server
 	}
-	handle {
+	# The controller (an ESP32) only has room for a handful of connections and
+	# answers "busy" when several requests arrive at once; once its connections
+	# are used up it stops answering. So:
+	#  - the live view (a long-lived websocket) is ended every 5 minutes, so a
+	#    phone that fell asleep with the page open can't hold one forever (the
+	#    page reconnects by itself);
+	#  - every other request, from every device, is passed on one at a time
+	#    (the rest wait their turn here), with no idle connections parked on it
+	#    and a time limit on requests that hang.
+	@ws path /ws
+	handle @ws {
 		reverse_proxy {$WLED_HOST} {
-			# The controller (an ESP32) only has room for a handful of
-			# connections; once they're used up it stops answering. So don't
-			# park idle connections on it, give up on requests that hang, and
-			# end long-lived streams (the live view) every 5 minutes, so a phone
-			# that fell asleep with the page open doesn't hold one forever.
-			# The page reconnects by itself.
 			transport http {
 				keepalive off
 				dial_timeout 5s
-				response_header_timeout 20s
 			}
 			stream_timeout 5m
+		}
+	}
+	handle {
+		reverse_proxy {$WLED_HOST} {
+			transport http {
+				keepalive off
+				max_conns_per_host 1
+				dial_timeout 5s
+				response_header_timeout 15s
+			}
 		}
 	}
 }

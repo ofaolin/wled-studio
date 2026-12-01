@@ -36,6 +36,17 @@ Give the controller a DHCP reservation so its address doesn't change. Images are
 
 **On a phone:** open it in Safari → Share → *Add to Home Screen*. It gets its own pixel-art icon and opens full-screen.
 
+## Several people at once
+
+Any number of phones and computers can use the studio at the same time:
+
+- The container passes requests to the controller **one at a time**, from every device (an ESP32 turns away overlapping requests and stops answering when its few connections are used up). It keeps no idle connections to it, times out requests that hang, and ends the live view every 5 minutes so a sleeping phone can't hold one forever (the page reconnects by itself).
+- Every studio write — scenes, playlists, custom effects, deletes, favorites/folders/color sets — takes a short **lock** (`/wled-studio.lock` on the controller), re-reads the latest file, applies only its own change and writes it back in one upload. Two people saving at once take turns ("Waiting for another device…") instead of undoing each other. Presets are never written with WLED's immediate per-preset saves, which can corrupt `presets.json`; a copy of the previous file is kept as `/wled-studio-presets-backup.json`.
+- Changes show right away and are **kept in the browser**: settings changes are queued and written in batches, an unsent draft and an unsaved custom effect survive a reload, and the last-seen scenes and settings show instantly while fresh copies load. Changes made on other devices appear within about 45 seconds.
+- WLED sends its **live view** to one device at a time. The others show "showing on another device" with a *Watch here* button, and take it back automatically when that device leaves.
+
+Changes made in WLED's own UI or Home Assistant at the same moment as a studio save aren't covered by the lock.
+
 ## Development
 
 Edit `www/` and reload — or run `docker compose up` with `build: .` and a bind mount of `./www:/srv`. The icon art is drawn by `tools/make-icon.py` into `www/icon.svg`, `brush.svg` and `title.svg`; render the PNGs (`apple-touch-icon.png`/`icon-192.png` at 192px, `icon-512.png`, `favicon-32.png`) from `icon.svg` at whole-number scales so the pixels stay crisp.
