@@ -1,58 +1,200 @@
 # WLED Studio
 
-A lightweight web app for building complex lighting scenes on a [WLED](https://kno.wled.ge) controller — layered patterns, effects with live previews, holiday color sets, scenes, playlists and folders — without doing grouping/spacing/offset math by hand.
+One web app for every [WLED](https://kno.wled.ge) controller in the house: build layered scenes, preview
+them with WLED's **real effect code** running in the browser, run **schedules** on the server (they work with
+every browser closed), switch the **smart outlets** that power your controllers through Home Assistant, and
+draw a **layout** of your lights (roofline, tree, windows, matrix…) to watch them live on one picture.
 
-It's a single static page (`www/index.html` + `www/effects.js`, no build step, no dependencies) served by a tiny Caddy container that also reverse-proxies your WLED controller, so the page and WLED's API share one origin: no CORS, nothing to configure in the browser.
+It's a single Node.js process with no npm dependencies, serving the app, a small JSON API, a careful
+proxy to each controller and the scheduler. Phones are first-class: it installs to the home screen and works
+at 360 px wide.
 
-## Run it
+## Screenshots
+
+*(to be added)*
+
+- Dashboard with the House view (every controller live on the layout)
+- Studio: layers, effect editor, the build on the drawn shape
+- Layout designer (drawing a roofline over a photo, sections)
+- Schedules with the 7-day timeline
+- Settings: controllers and Home Assistant outlets
+- Phone: dashboard and studio
+
+## Quick start
 
 ```bash
 docker run -d --name wled-studio --restart unless-stopped \
-  -p 8080:80 -e WLED_HOST=192.168.1.50 \
+  -p 8080:80 \
+  -e TZ=America/New_York \
+  -v wled-studio-data:/data \
   ghcr.io/ofaolin/wled-studio:latest
 ```
 
-Then open `http://<docker host>:8080/studio/`. Everything else on that port (`/`, `/json/*`, `/ws`) is WLED's own UI and API, passed straight through.
+Open `http://<docker host>:8080/`, then **Add controller** (type its address, or *Find controllers* to
+discover them on the network). Give each controller a DHCP reservation so its address doesn't change.
+Images are published for `amd64`, `arm64` and `arm/v7` (Raspberry Pi).
 
-Or with Compose — edit `WLED_HOST` in [`docker-compose.yml`](docker-compose.yml), then `docker compose up -d`. To build the image yourself instead of pulling it, use `build: .`.
+Everything the studio keeps — controllers, schedules, layouts, settings — is in `/data` (JSON files, written
+atomically), so keep that volume. The container runs as the unprivileged `node` user (uid 1000); a bind-mounted
+folder must be writable by it (`chown 1000:1000 <folder>`).
+
+### Docker Compose
+
+[`docker-compose.yml`](docker-compose.yml):
+
+```yaml
+services:
+  wled-studio:
+    image: ghcr.io/ofaolin/wled-studio:latest
+    restart: unless-stopped
+    environment:
+      TZ: America/New_York
+    ports:
+      - "8080:80"
+    volumes:
+      - wled-studio-data:/data
+volumes:
+  wled-studio-data:
+```
+
+`docker compose up -d`. To build the image yourself, use `build: .` instead of `image:`.
+
+**Finding controllers** (mDNS, `_wled._tcp`) only works when the container is on the host network:
+`network_mode: host`, drop `ports:` and set `PORT` (e.g. `PORT: 8080`). Adding controllers by address works
+either way.
+
+### Environment variables
 
 | Variable | Default | |
 |---|---|---|
-| `WLED_HOST` | *(required)* | The controller's address: `192.168.1.50`, `wled.local`, or `host:port` |
-| `PORT` | `80` | Port to listen on inside the container (handy with `network_mode: host`) |
+| `PORT` | `80` in the container (`8080` otherwise) | HTTP port to listen on |
+| `DATA_DIR` | `/data` in the container (`./data` otherwise) | where the JSON files are kept |
+| `TZ` | system / UTC | time zone schedules run in, e.g. `America/New_York` |
+| `WLED_HOST` | — | optional, v1 compatibility: on first start with no controllers, adds one named "WLED" at this address |
+| `HA_URL`, `HA_TOKEN` | — | optional: Home Assistant URL and long-lived token, used when no Home Assistant settings are saved yet |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
-Give the controller a DHCP reservation so its address doesn't change. Images are published for `amd64`, `arm64` and `arm/v7` (Raspberry Pi).
+## Home Assistant outlets
 
-**Without Docker:** the page also works opened from anywhere with `?host=<wled ip>` (e.g. `index.html?host=192.168.1.50`), as long as the browser can reach the controller directly.
+A controller can sit behind a smart plug. The studio then turns the plug on before it uses the controller and off
+after, so a schedule like "on at sunset, off at 11 pm" really cuts the power.
+
+1. In Home Assistant, open your profile → **Security** → **Long-lived access tokens** → *Create token*.
+2. In the studio, **Settings → Home Assistant**: the URL (e.g. `http://homeassistant.local:8123`) and the token,
+   then *Test connection*. The token stays on the server; it is never sent back to the browser.
+3. Edit a controller and pick its **outlet**: any `switch.*`, `light.*` or `input_boolean.*` entity.
+   - **Boot wait** (default 30 s): how long to wait after switching the outlet on for WLED to answer.
+   - **Off delay** (default 5 s): after telling WLED to turn off (so it fades), how long to wait before
+     cutting the power.
+
+Turning a controller **on** switches the outlet on, waits until WLED answers (up to the boot wait), then turns the
+lights on. Turning it **off** turns the lights off, waits the off delay, then switches the outlet off. While the
+outlet is off the controller shows as *Powered off* and the studio doesn't wait on it. Controllers without an
+outlet just get WLED's own on/off.
 
 ## Using it
 
-- **Layers** are WLED segments (up to 32). Each has a quick effect editor; ✎ opens every setting.
-- **Build a pattern…** takes a list of colors and lays them out along the strip — *Repeat pattern* interleaves them (red-green-white-…), *Split into zones* gives each color its own block. 80+ color sets are built in (everyday, holidays, church year, sports teams), and you can save your own.
-- Two strips: **On the lights now** (WLED's live view) and **Your build**, a draft that only reaches the lights when you send it from the *Draft build* tab. The build strip can animate its effects in the browser — look-alike re-implementations of ~110 of WLED's 1D effects using the controller's real palettes (approximate; audio-reactive and 2D effects preview as still colors). It applies the controller's color gamma so the preview matches the lights.
-- **Scenes** and **Playlists** are ordinary WLED presets, so they also work from WLED's own UI, Home Assistant, buttons and schedules.
-- **Custom effect…** makes animations WLED doesn't have, frame by frame: pick a motion (grow from center, close in from the ends, wipe, back and forth, sparkle in, chase, flash), your colors, block size and timing, then fine-tune any frame by painting it. It plays in every block along the strip. Saving stores each frame as a WLED preset plus a playlist that loops them, so the effect runs on the controller by itself (and shows up as a playlist in WLED's UI and Home Assistant); the frame presets are hidden from the studio's Scenes list, and the recipe is kept in `/wled-studio.json` so it can be reopened and edited. An effect uses one preset slot per frame (WLED has 250), and steps can be as short as 0.1 s. Saving or deleting an effect stops anything that's playing, keeps a copy of the controller's `presets.json` as `/wled-studio-presets-backup.json`, and writes the new version in a single upload — WLED writes presets sent one by one with their own content straight to flash, which can corrupt `presets.json` when many are sent in a row or a playlist is reading the file. If `presets.json` is already damaged, the studio refuses to write to it.
-- Favorite effects and colors, your own color sets and scene/playlist folders are stored on the controller itself in `/wled-studio.json` (written through WLED's `/upload`), so every device sees the same ones.
+- **Dashboard** — a card per controller: status, outlet, power, brightness, a live mini strip and quick
+  scenes, plus *All on* / *All off*, what's coming up and recent activity. If you've drawn a layout, the
+  **House view** at the top shows every controller in it live (pick the layout if you have several).
+- **Studio** (per controller, *Open studio*) — the scene builder: layers are WLED segments (up to 32), each with
+  its effect, colors and palette; *Build a pattern…* lays a list of colors along the strip; *Custom effect…*
+  makes frame-by-frame animations WLED doesn't have; **Scenes** and **Playlists** are ordinary WLED presets (they
+  also work from WLED's UI and Home Assistant). Your build is a draft until you *Send to lights*. Effect previews
+  run WLED's own effect code (see *Engine* below). When a layout contains the controller, *Strip / Shape*
+  shows the lights and your build on the drawn shape, and *From layout sections…* turns the layout's sections
+  into layers (one per range, named and colored after the section).
+- **Layouts** — draw the physical shape of your lights over a photo of the house (or from a template: roofline,
+  tree, window, arch, straight run, 16×16 matrix), set how many LEDs each run has and which controller and LED
+  index it starts at, split them into named **sections**, and watch them **Live** or as a **Preview**. Sections
+  can be applied to a controller as WLED segments. A layout can span several controllers.
+- **Schedules** — at a time or at sunrise/sunset with an offset, on chosen days, optionally only between two
+  dates (e.g. Nov 15 – Jan 10, wrapping the new year). Actions: power on/off (with the outlet), a preset or
+  playlist, brightness, or any WLED state. They run on the server, in `TZ`; sunrise/sunset needs your location
+  (Settings → Location). Missed runs older than 2 minutes are skipped after a restart, and nothing runs twice.
+- **Settings** — controllers (add, reorder, edit, outlet), Home Assistant, location, about.
 
-**On a phone:** open it in Safari → Share → *Add to Home Screen*. It gets its own pixel-art icon and opens full-screen.
+**On a phone:** Safari → Share → *Add to Home Screen* (or *Install* in Chrome). It opens full-screen with its own
+pixel-art icon.
 
-## Several people at once
+### Multiple controllers and several people at once
 
-Any number of phones and computers can use the studio at the same time:
+The server talks to each controller **one request at a time** (an ESP32 turns away overlapping requests), with
+no idle connections and timeouts on requests that hang; offline controllers fail fast instead of stalling the
+page. It polls each controller's status every 10 s and pushes changes to every open page over Server-Sent Events.
 
-- The container passes requests to the controller **one at a time**, from every device (an ESP32 turns away overlapping requests and stops answering when its few connections are used up). It keeps no idle connections to it, times out requests that hang, and ends the live view every 5 minutes so a sleeping phone can't hold one forever (the page reconnects by itself).
-- Every studio write — scenes, playlists, custom effects, deletes, favorites/folders/color sets — takes a short **lock** (`/wled-studio.lock` on the controller), re-reads the latest file, applies only its own change and writes it back in one upload. Two people saving at once take turns ("Waiting for another device…") instead of undoing each other. Presets are never written with WLED's immediate per-preset saves, which can corrupt `presets.json`; a copy of the previous file is kept as `/wled-studio-presets-backup.json`.
-- Changes show right away and are **kept in the browser**: settings changes are queued and written in batches, an unsent draft and an unsaved custom effect survive a reload, and the last-seen scenes and settings show instantly while fresh copies load. Changes made on other devices appear within about 45 seconds.
-- WLED sends its **live view** to one device at a time. The others show "showing on another device" with a *Watch here* button, and take it back automatically when that device leaves.
+WLED sends its live view to one device at a time: a page opens at most one live connection per controller
+(the dashboard's cards and House view share it), others show "watched elsewhere" with *Watch here*, and the
+live view is dropped while a page is hidden or scrolled away.
 
-Changes made in WLED's own UI or Home Assistant at the same moment as a studio save aren't covered by the lock.
+Studio writes (scenes, playlists, custom effects, favorites) take a short lock on the controller
+(`/wled-studio.lock`), re-read the latest file and write it back in one upload, so two people saving at once take
+turns instead of undoing each other. A copy of the previous `presets.json` is kept as
+`/wled-studio-presets-backup.json`.
+
+## Upgrading from v1
+
+v1 was a single page behind Caddy, pointed at one controller with `WLED_HOST`. v2 replaces the Caddy image:
+
+- Keep `-e WLED_HOST=…` on the first start and that controller is added as "WLED" (rename it in Settings); after
+  that the variable is ignored. Or leave it out and add controllers in the app.
+- **Add a `/data` volume** — v1 had no state on the server, v2 does.
+- Everything v1 stored on the controller is still used as-is: scenes and playlists (WLED presets), custom
+  effects, favorites, color sets and folders in `/wled-studio.json`.
+- Old bookmarks to `/studio/` redirect to the dashboard. In v1 the rest of the port was WLED's own UI; in v2 use
+  each card's *WLED UI* link, which opens the controller directly.
+- `studio.html?host=<controller address>` still runs the studio straight against a controller without the
+  server (the browser must be able to reach it).
 
 ## Development
 
-Edit `www/` and reload — or run `docker compose up` with `build: .` and a bind mount of `./www:/srv`. The icon art is drawn by `tools/make-icon.py` into `www/icon.svg`, `brush.svg` and `title.svg`; render the PNGs (`apple-touch-icon.png`/`icon-192.png` at 192px, `icon-512.png`, `favicon-32.png`) from `icon.svg` at whole-number scales so the pixels stay crisp.
+Node 20 or newer, no `npm install` needed.
 
-Pushes to `main` publish `ghcr.io/ofaolin/wled-studio:latest`; `v*` tags publish versioned images.
+```bash
+npm run dev      # 3 virtual controllers (9101-9103) + mock Home Assistant (9200) + the studio on :8080
+```
+
+Data goes to `./.dev-data` (seeded on first run with the controllers, outlets and Home Assistant; `--fresh`
+starts over). The same setup in Docker: `docker compose -f docker-compose.dev.yml up --build`.
+
+The virtual controllers (`emu/wled-emu.js`) implement the WLED API the studio uses — JSON API, presets, uploads,
+the websocket with live view — and render with the same WebAssembly engine, so they behave like real lights:
+
+```bash
+node emu/wled-emu.js --port 9101 --name Roofline --leds 300 [--port 9102 --name Tree --leds 200 …] [--flaky] [--matrix 16x16]
+node emu/ha-mock.js --port 9200 --token test --link switch.roofline_outlet=http://127.0.0.1:9101
+```
+
+Tests (`node:test`, no dependencies):
+
+```bash
+npm test                              # server
+node --test engine/test/*.js          # WLED engine (wasm)
+node --test emu/test/*.js             # virtual controllers
+node --test test/layout/*.test.js     # layout model
+```
+
+The web app (`www/`) is plain ES modules and classic scripts with no build step: edit and reload. Architecture
+and API contract: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+### Engine
+
+`engine/` compiles WLED's own effect code (pinned release, `engine/src/wled-version.env`, currently v16.0.1)
+to WebAssembly. The built files are committed (`engine/dist/`, copied to `www/engine/`), so nothing needs a
+toolchain. To rebuild (needs git, python3 and Docker; uses the emscripten image):
+
+```bash
+engine/build.sh            # fetch the pinned WLED sources once, build, copy to engine/dist and www/engine
+engine/build.sh --clean    # re-fetch the sources too
+```
+
+If the engine can't load, previews fall back to the JavaScript look-alikes in `www/effects.js`.
+
+Pushes to `main` run the tests and publish `ghcr.io/ofaolin/wled-studio:latest`; `v*` tags publish versioned
+images.
 
 ## License
 
-MIT
+The studio is MIT ([`LICENSE`](LICENSE)). The WLED engine — `engine/` and `www/engine/` (the wasm and its
+adapters) — is built from WLED's source and stays under WLED's **EUPL-1.2**; see
+[`engine/NOTICE`](engine/NOTICE) and [`engine/LICENSE`](engine/LICENSE).
