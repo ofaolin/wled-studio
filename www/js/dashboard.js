@@ -303,7 +303,7 @@ function makeCard(ctl) {
   const api_ = {
     el,
     setController(x) { c = x; render(); },
-    setStatus(s) { if (!s) return; st = s; if (pending && s.power !== "booting" && s.power !== "shutting-down" && s.online && !!s.state?.on === pending.on) pending = null; render(); syncLive(); maybeLoadPresets(); },
+    setStatus(s) { if (!s) return; st = s; if (pending && s.power !== "booting" && s.power !== "shutting-down" && s.online && !!s.state?.on === pending.on) pending = null; render(); syncLive(); if (isVisible) maybeLoadPresets(); },
     setVisible, syncLive,
     destroy() { link.close(); visible.unobserve(el); el.remove(); },
   };
