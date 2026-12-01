@@ -207,7 +207,8 @@ Rules (inherited from v1's Caddy config, ESP32s are fragile):
 - gzip responses to the browser when the client accepts it (`presets.json`
   shrinks ~10×); never for `/ws`
 - `/c/:id/ws` → WebSocket to the controller's `/ws`, piped raw (TCP after the
-  upgrade), closed after 5 minutes (the page reconnects)
+  upgrade), closed after 5 minutes (the page reconnects); at most 3 pipes per controller at once
+  (each is a socket on the ESP32): more get 503 `{error, busy: true}` and retry
 - if the controller has an outlet that is `off`, proxy calls return 503
   `{error: "powered off", power: "off"}` immediately instead of hanging
 - controller unreachable → 502 `{error}` (after a failed dial, queued calls

@@ -7,7 +7,7 @@ let wled, studio, id;
 
 before(async () => {
   wled = await fakeWled().listen();
-  studio = await startApp({ wsOptions: { lifetimeMs: 1500, dialTimeoutMs: 400 } });
+  studio = await startApp({ wsOptions: { lifetimeMs: 1500, dialTimeoutMs: 400, maxPerController: 25 } });
   id = (await api(studio.base, "/api/controllers", "POST", { name: "Fake", host: wled.host })).json().id;
 });
 after(async () => { await studio.close(); await wled.close(); });
@@ -108,4 +108,28 @@ test("many sockets opened and closed leave nothing behind", async () => {
   list.forEach((w, i) => i % 2 ? w.sock.end() : w.sock.destroy());
   assert.ok(await until(() => wled.st.wsSockets.size === 0));
   assert.equal(studio.app.controllers.link(id).wsSockets.size, 0);
+});
+
+test("pipes per controller are capped: extra pages get 503, the controller keeps sockets for HTTP", async () => {
+  const s2 = await startApp({ wsOptions: { maxPerController: 3 } });
+  try {
+    const cid = (await api(s2.base, "/api/controllers", "POST", { name: "Capped", host: wled.host })).json().id;
+    const open = () => new Promise((resolve) => {
+      const sock = net.connect(s2.port, "127.0.0.1"); let buf = "";
+      sock.on("error", () => {});
+      sock.on("data", d => { buf += d; if (buf.includes("\r\n\r\n")) resolve({ sock, head: buf }); });
+      sock.write(`GET /c/${cid}/ws HTTP/1.1\r\nHost: s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    });
+    const a = await Promise.all([open(), open(), open()]);
+    assert.ok(a.every(w => /^HTTP\/1.1 101/.test(w.head)));
+    assert.ok(await until(() => s2.app.controllers.link(cid).wsSockets.size === 3));
+    const extra = await open();
+    assert.match(extra.head, /^HTTP\/1.1 503/);
+    assert.match(extra.head, /"busy":true/);
+    a[0].sock.destroy();
+    assert.ok(await until(() => s2.app.controllers.link(cid).wsSockets.size === 2));
+    const again = await open();
+    assert.match(again.head, /^HTTP\/1.1 101/);
+    for (const w of [...a, extra, again]) w.sock.destroy();
+  } finally { await s2.close(); }
 });

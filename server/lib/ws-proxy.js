@@ -4,7 +4,12 @@
 // failing tears down the other.
 import net from "node:net";
 
-export const WS_DEFAULTS = { lifetimeMs: 5 * 60 * 1000, dialTimeoutMs: 5000, handshakeTimeoutMs: 10000 };
+// maxPerController: websocket pipes open to one controller at once. Every pipe
+// is a socket on the ESP32, which only has a handful: with one per open tab, a
+// house full of tabs would leave none for the HTTP API (e2e: 15 tabs → 8 per
+// controller; the 4-socket virtual ESP32 refused the server's own polls). Extra
+// tabs get 503 and retry later; the controller stays usable.
+export const WS_DEFAULTS = { lifetimeMs: 5 * 60 * 1000, dialTimeoutMs: 5000, handshakeTimeoutMs: 10000, maxPerController: 3 };
 
 const HOP = new Set(["host", "connection", "upgrade", "proxy-connection", "keep-alive", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"]);
 
@@ -23,6 +28,8 @@ export function proxyWebSocket(req, client, head, link, subPath = "/ws", opts = 
   const target = link.target;
   if (!target) return rejectUpgrade(client, 502, "controller has an invalid host");
   link.lastActivity = Date.now();
+  if (o.maxPerController > 0 && link.wsSockets.size >= o.maxPerController)
+    return rejectUpgrade(client, 503, `live view is already open on ${link.wsSockets.size} pages for this controller; close one and it connects here`, { busy: true });
 
   let closed = false;
   const upstream = net.connect({ host: target.hostname, port: target.port });
