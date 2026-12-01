@@ -301,6 +301,8 @@
   const q = new URLSearchParams(location.search), direct = q.has("host");
   window.studioToast = (msg, o) => toast(msg, o);
   mountShell({ page: "studio", title: "Studio", pageHead: false, server: !direct, controllerSwitcher: direct ? false : { current: q.get("c") } });
+  // the build and the lights on the layout's drawn shape (server mode only: layouts live on the server)
+  if (!direct) import("./js/studio/shape.js").catch(e => console.warn("shape view", e));
 </script>
 </body>
 </html>

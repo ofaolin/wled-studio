@@ -129,6 +129,7 @@ $("#startup-power")?.addEventListener("click", async e => {
 //   studioBuild.live()       → latest live-view RGB bytes from the lights (Uint8Array) or null
 //   studioBuild.onLive(fn)   → called on each live frame
 //   studioBuild.controllerId, studioBuild.mount (the element to render into)
+//   studioBuild.replaceLayers(list) → replace the build (undoable); .maxseg; .status(msg, err)
 const buildListeners = new Set(), liveListeners = new Set();
 function notifyBuild() { for (const fn of buildListeners) { try { fn(window.studioBuild); } catch (e) { console.warn(e); } } }
 function notifyLive() { for (const fn of liveListeners) { try { fn(frame); } catch (e) { console.warn(e); } } }
@@ -142,6 +143,15 @@ window.studioBuild = {
   onChange(fn) { buildListeners.add(fn); return () => buildListeners.delete(fn); },
   onLive(fn) { liveListeners.add(fn); return () => liveListeners.delete(fn); },
   live: () => frame,
+  get maxseg() { return MAXSEG; },
+  get ready() { return !!COUNT; },
+  /** replace every layer (undoable): [{ n, start, stop, col: [[r,g,b]] , ... }] */
+  replaceLayers(list) {
+    mark(true);
+    L = list.map(o => newLayer(o)); focus = 0; checked.clear();
+    renderAll(); changed();
+  },
+  status: (msg, err) => status(msg, err),
   colors(t) {
     if (!COUNT) return [];
     if (effPrev) { const mix = effMixer(effPrev.e, (performance.now() - effPrev.t0) / 1000)[2], P = effPrev.e.block + effPrev.e.gap; return Array.from({ length: COUNT }, (_, p) => gam(mix(p % P))); }

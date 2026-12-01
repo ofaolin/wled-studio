@@ -149,8 +149,9 @@ function drawLanes(W, LH, dpr) {
     if (i === focus || checked.has(i)) { ctx.strokeStyle = i === focus ? "#6aa8ff" : "#6aa8ff88"; ctx.lineWidth = 1; ctx.strokeRect(s.start * px + .5, y + .5, (s.stop - s.start) * px - 1, lh - 1); }
   });
   ctx.fillStyle = "#8a91a0"; ctx.font = "10px system-ui"; ctx.textBaseline = "bottom";
-  const step = COUNT > 300 ? 50 : COUNT > 100 ? 25 : 10;
-  for (let p = 0; p <= COUNT; p += step) ctx.fillText(p, Math.min(p * px, W - 18), H);
+  // index labels at least ~36 px apart, whatever the width (phones)
+  const step = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000].find(s => s * px >= 36) || 10000;
+  for (let p = 0; p <= COUNT; p += step) { ctx.fillText(p, Math.min(p * px, W - ctx.measureText(String(p)).width), H); }
 }
 let drag = null;
 cvBuild.addEventListener("pointerdown", e => {
