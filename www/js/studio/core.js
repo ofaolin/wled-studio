@@ -39,8 +39,14 @@ function timedFetch(url, opt = {}, ms = 10000) {
   const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
   return fetch(url, { ...opt, signal: ac.signal }).finally(() => clearTimeout(t));
 }
+// v2: true while the controller's outlet is off (server status / a 503 {power:"off"}): calls fail
+// fast instead of queueing up behind a controller that can't answer (see setPoweredOff in main.js)
+let studioPoweredOff = false;
+const poweredOffError = () => { const e = new Error("the controller is powered off"); e.poweredOff = true; return e; };
 function api(path, body, timeout = 10000) {
+  if (studioPoweredOff) return Promise.reject(poweredOffError());
   return queued(async () => {
+    if (studioPoweredOff) throw poweredOffError();
     const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
     for (let t = 0; ; t++) {
       let r;
@@ -52,7 +58,7 @@ function api(path, body, timeout = 10000) {
       if (r.status === 503) {
         // the server answers for a controller whose outlet is off: don't retry, say so
         let d = null; try { d = await r.clone().json(); } catch {}
-        if (d && d.power === "off") { const e = new Error("the controller is powered off"); e.poweredOff = true; throw e; }
+        if (d && d.power === "off") { if (typeof setPoweredOff === "function") setPoweredOff(true); throw poweredOffError(); }
         if (t < 5) { await sleep(150 * (t + 1)); continue; }
       }
       if (!r.ok) throw new Error(path + " → HTTP " + r.status);

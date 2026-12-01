@@ -87,6 +87,7 @@ async function start() {
     if (!meta.palx) await loadPalettes(meta);
     started = true;
   } catch (e) {
+    if (e.poweredOff) { setPoweredOff(true); return; }
     status("Can't reach WLED (" + e.message + ")", true);
     if (!COUNT) showStartupError(e);
   }
@@ -94,6 +95,28 @@ async function start() {
 
 // ---------- v2 additions ----------
 let started = false, simPalx = null;
+
+// The outlet went off (or came back) while the page is open: same banner as at startup, no
+// background requests while off, and a fresh start (the unsent draft is kept) when it's back.
+function setPoweredOff(off) {
+  if (off === studioPoweredOff) return;
+  studioPoweredOff = off;
+  if (off) {
+    dropWs();
+    showStartupError(poweredOffError());
+    status(`${CTL_NAME || "The controller"} is powered off`);
+  } else {
+    showStartupError(null);
+    status("Power is back. Loading…");
+    start();
+  }
+}
+// server status pushes (SSE): the outlet's state, without waiting for a request to fail
+if (SERVER_MODE && CID) import(new URL("js/sse.js", location.href).href).then(({ subscribe }) => subscribe("status", s => {
+  if (!s || s.id !== CID) return;
+  if (s.power === "off" || (!s.online && s.outlet?.state === "off")) setPoweredOff(true);
+  else if (s.online && s.power !== "booting") setPoweredOff(false);
+})).catch(() => {});
 
 // Startup failed before anything loaded: say why, with a way forward (never a blank page).
 function showStartupError(e) {
@@ -125,6 +148,7 @@ $("#startup-power")?.addEventListener("click", async e => {
     const r = await fetch("/api/controllers/" + encodeURIComponent(CID) + "/power", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"on":true}' });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    studioPoweredOff = false;
     await start();
   } catch (err) { status("Couldn't turn it on: " + err.message, true); }
   finally { b.removeAttribute("aria-busy"); b.disabled = false; }

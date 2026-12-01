@@ -93,17 +93,21 @@ function makeConn() {
   const el = h("div", { class: "conn", role: "status", "aria-live": "polite" });
   el.innerHTML = `<span class="status-dot" data-state="connecting"></span><span class="conn-text">Connecting…</span>`;
   const dot = el.firstElementChild, text = el.lastElementChild;
-  let t = 0;
+  let t = 0, t2 = 0, wasOpen = false;
+  const show = s => {
+    const [st, label, tip] = s === "open" ? ["live", "Live", "Connected to the studio server: changes show up live"]
+      : s === "connecting" ? ["connecting", "Connecting…", "Connecting to the studio server…"]
+      : ["error", "Offline", "Can't reach the studio server. Retrying…"];
+    dot.dataset.state = st; text.textContent = label; el.title = tip; el.setAttribute("aria-label", tip);
+  };
   onConnection(s => {
-    clearTimeout(t);
-    // a short blip while reconnecting shouldn't flash red
-    const apply = () => {
-      const [st, label, tip] = s === "open" ? ["live", "Live", "Connected to the studio server: changes show up live"]
-        : s === "connecting" ? ["connecting", "Connecting…", "Connecting to the studio server…"]
-        : ["error", "Offline", "Can't reach the studio server. Retrying…"];
-      dot.dataset.state = st; text.textContent = label; el.title = tip; el.setAttribute("aria-label", tip);
-    };
-    if (s === "open") apply(); else t = setTimeout(apply, s === "closed" ? 1500 : 800);
+    clearTimeout(t); clearTimeout(t2);
+    if (s === "open") { wasOpen = true; show("open"); return; }
+    // a short blip while reconnecting shouldn't flash red…
+    t = setTimeout(() => show(s), s === "closed" ? 1500 : 800);
+    // …but the browser keeps an EventSource "connecting" forever while the server is down:
+    // after losing a connection, 5 s without getting it back is offline
+    if (s === "connecting" && wasOpen) t2 = setTimeout(() => show("closed"), 5000);
   });
   return el;
 }

@@ -231,7 +231,7 @@ function connectWs() {
     if (ws !== me) return; ws = null;
     const longLived = performance.now() - opened > 60000;
     if (!longLived) { $("#livedot").classList.remove("ok"); $("#livenote").textContent = "reconnecting…"; }
-    setTimeout(() => { if (!document.hidden) connectWs(); }, longLived ? 0 : 3000);
+    setTimeout(() => { if (!document.hidden && !studioPoweredOff) connectWs(); }, longLived ? 0 : 3000);
   };
 }
 function dropWs() { const old = ws; ws = null; if (old) { old.onclose = null; try { old.close(); } catch {} } }

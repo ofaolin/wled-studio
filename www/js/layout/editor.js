@@ -140,7 +140,7 @@ async function openLayout(id) {
   S.hist = new M.History(layout);
   S.runId = null; S.vertex = -1; S.sel.clear(); S.draft = null;
   try { localStorage.setItem(LS_LAST, id); } catch {}
-  history.replaceState(null, "", `?id=${encodeURIComponent(id)}`);
+  { const q = new URLSearchParams(location.search); q.set("id", id); history.replaceState(null, "", "?" + q); }
   view.setLayout(layout);
   let v = null; try { v = JSON.parse(sessionStorage.getItem("lv." + id) || "null"); } catch {}
   if (v) view.setView(v); else view.fit();
@@ -1622,11 +1622,11 @@ async function boot() {
     showBanner("offline", `Can't load layouts: ${e.message}`, [["Retry", () => location.reload()]]);
     return;
   }
+  const m = new URLSearchParams(location.search).get("mode");   // read before openLayout rewrites the URL
   const want = new URLSearchParams(location.search).get("id") || (() => { try { return localStorage.getItem(LS_LAST); } catch { return null; } })();
   const id = S.list.find(x => x.id === want)?.id || S.list[0]?.id;
   if (id) await openLayout(id);
   else { renderAll(); setSave("idle", ""); }
-  const m = new URLSearchParams(location.search).get("mode");
   if (m === "live" || m === "preview") setMode(m);
   // test/perf hook
   window.__layoutEditor = { S, view, M, commit, setMode, setTool, select };

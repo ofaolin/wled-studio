@@ -178,6 +178,7 @@ $("#ha-form").addEventListener("submit", async e => {
   const url = $("#ha-url").value.trim(), token = $("#ha-token").value.trim();
   if (url && !/^https?:\/\/\S+$/.test(url)) { $("#ha-url").setAttribute("aria-invalid", "true"); $("#ha-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>The URL should start with http:// or https://</div></div>`; return; }
   $("#ha-url").removeAttribute("aria-invalid");
+  haSeq++; $("#ha-result").innerHTML = "";          // a result for the old URL no longer applies
   await withBusy(e.submitter || $("[data-ha-save]"), async () => {
     try {
       const ha = { url }; if (token) ha.token = token;
@@ -188,15 +189,18 @@ $("#ha-form").addEventListener("submit", async e => {
     } catch (err) { $("#ha-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>Couldn't save: ${esc(err.message)}</div></div>`; }
   });
 });
+let haSeq = 0;
+$("#ha-url").addEventListener("input", () => { haSeq++; $("#ha-result").innerHTML = ""; });
 async function testHa() {
-  const out = $("#ha-result"), b = $("[data-ha-test]");
+  const out = $("#ha-result"), b = $("[data-ha-test]"), seq = ++haSeq;
   out.innerHTML = `<div class="callout"><span class="spinner"></span><div>Testing the connection…</div></div>`;
   try {
     const r = await withBusy(b, api.ha.test());
+    if (seq !== haSeq) return;                         // the URL changed meanwhile
     if (settings?.ha) settings.ha.ok = !!r.ok; renderHaState();
     out.innerHTML = r.ok ? `<div class="callout callout-good">${icon("check")}<div><b>Connected</b> to Home Assistant${r.version ? " " + esc(r.version) : ""}.</div></div>`
       : `<div class="callout callout-bad">${icon("warning")}<div><b>Couldn't connect.</b> ${esc(r.error || "No answer")}</div></div>`;
-  } catch (e) { out.innerHTML = `<div class="callout callout-bad">${icon("warning")}<div><b>Couldn't connect.</b> ${esc(e.message)}</div></div>`; }
+  } catch (e) { if (seq === haSeq) out.innerHTML = `<div class="callout callout-bad">${icon("warning")}<div><b>Couldn't connect.</b> ${esc(e.message)}</div></div>`; }
 }
 $("[data-ha-test]").onclick = testHa;
 
