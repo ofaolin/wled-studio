@@ -1,6 +1,6 @@
 // Starting points for new layouts (and shapes to add to an existing one).
 // Each template returns { canvas, runs } in a 1600×900 canvas; the caller sets controllerId/start.
-import { archPoints, spiralConePoints, rectPoints, suggestCount } from "./model.js";
+import { archPoints, rectPoints, suggestCount } from "./model.js";
 
 const W = 1600, H = 900;
 
@@ -14,9 +14,9 @@ export const TEMPLATES = [
     },
   },
   {
-    id: "tree", name: "Tree", hint: "Spiral wrapped around a cone",
+    id: "tree", name: "Tree", hint: "Garland wrapped around a cone",
     build: () => {
-      const pts = spiralConePoints(800, 800, 120, 300, 7, 28).map(p => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]);
+      const pts = treeGarlandPoints(800, 810, 90, 340, 8).map(p => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]);
       return { runs: [{ name: "Tree", points: pts, count: 200, bulbSize: 9 }] };
     },
   },
@@ -43,6 +43,29 @@ export const TEMPLATES = [
     build: () => ({ runs: [{ name: "Matrix", shape: "matrix", count: 256, bulbSize: 18, matrix: { x: 480, y: 130, w: 640, h: 640, cols: 16, rows: 16, serpentine: true, origin: "tl", vertical: false } }] }),
   },
 ];
+
+/**
+ * A string wrapped around a cone tree, as seen from the front: it swags from one
+ * side to the other on its way up (the passes behind the tree are hidden), so
+ * no two passes cross or overlap. Bottom → top, ending at the tip.
+ */
+export function treeGarlandPoints(cx, baseY, topY, baseHalf, passes = 8, perPass = 16) {
+  const H = baseY - topY, half = y => baseHalf * Math.max(0, (y - topY) / H);
+  // evenly spaced passes from just above the base; the last one ends at the tip
+  const y0 = baseY - 0.04 * H, yTop = topY;
+  const ys = Array.from({ length: passes + 1 }, (_, k) => y0 - (y0 - yTop) * (k / passes));
+  const out = [];
+  for (let k = 0; k < passes; k++) {
+    const ya = ys[k], yb = ys[k + 1], dir = k % 2 ? -1 : 1;           // left→right, then right→left
+    const sag = 0.14 * (ya - yb) * Math.min(1, half(ya) / (0.5 * baseHalf));   // less droop on the short passes up top
+    for (let i = k ? 1 : 0; i <= perPass; i++) {
+      const u = i / perPass, y = ya + (yb - ya) * u;
+      const x = cx + dir * half(y) * (2 * u - 1);
+      out.push([x, y + Math.sin(Math.PI * u) * sag]);
+    }
+  }
+  return out;
+}
 
 export const BLANK = { id: "blank", name: "Blank", hint: "Start from nothing", build: () => ({ runs: [] }) };
 
