@@ -171,7 +171,7 @@ cvBuild.addEventListener("pointermove", e => {
   drawBuild(); updateRow(drag.i); renderEditor();
 });
 cvBuild.addEventListener("pointerup", () => { if (drag) { drag = null; changed(); } });
-addEventListener("resize", () => { draw(); drawTile(); });
+addEventListener("resize", draw);   // the pattern tile redraws itself (pattern.js): it may not be loaded yet when a resize fires
 // ~30 fps animation of the build strip while it's on screen
 let lastAnim = 0;
 function animLoop(ts) {

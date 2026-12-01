@@ -192,7 +192,7 @@ function renderPaints() {
   placeRail();
 }
 $("#patdlg .patscroll").addEventListener("scroll", placeRail, { passive: true });
-addEventListener("resize", placeRail);
+addEventListener("resize", () => { placeRail(); drawTile(); });
 function renderCells() {
   $("#len").value = cells.length;
   $("#cells").innerHTML = cells.map((c, i) => `<div class="cell${c < 0 ? " offc" : ""}" data-c="${i}" style="${c >= 0 ? "background:" + colors[c] : ""}" title="LED ${i + 1} of the repeat: click or drag to paint">${i % 5 === 0 || i === cells.length - 1 ? `<span>${i + 1}</span>` : ""}</div>`).join("");
