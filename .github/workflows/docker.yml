@@ -1,4 +1,4 @@
-name: Publish image
+name: Test and publish image
 
 on:
   push:
@@ -11,7 +11,26 @@ permissions:
   packages: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Server
+        run: npm test
+      - name: WLED engine
+        run: node --test engine/test/*.js
+      - name: Virtual controllers
+        run: node --test emu/test/*.js
+      - name: Layout model
+        run: node --test test/layout/*.test.js
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
