@@ -162,7 +162,7 @@ export class ControllerLink {
   // GET/POST returning parsed JSON, throwing on HTTP errors.
   async json(path, body, opts = {}) {
     const r = await this.request({ method: body === undefined ? "GET" : "POST", path, json: body, ...opts });
-    if (r.status < 200 || r.status >= 300) throw new UpstreamError(502, `controller answered HTTP ${r.status} for ${path}`);
+    if (r.status < 200 || r.status >= 300) throw new UpstreamError(502, `controller answered HTTP ${r.status} for ${path}`, { code: "HTTP_" + r.status });
     return r.json();
   }
 }

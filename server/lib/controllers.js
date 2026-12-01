@@ -69,7 +69,7 @@ function blankStatus(id) {
 export class Controllers {
   // store: JsonFile { controllers: [] }
   // ha(): HaClient | null       emit(event, data)       log: logger
-  constructor({ store, ha, emit, log, activity, linkOptions = {}, pollMs = 10000, activePollMs = 5000, haPollMs = 30000, bootPollMs = 1000 }) {
+  constructor({ store, ha, emit, log, activity, linkOptions = {}, pollMs = 10000, activePollMs = 5000, haPollMs = 30000, bootPollMs = 1000, busyRetryMs = 400 }) {
     this.store = store;
     this.ha = ha;
     this.emit = emit || (() => {});
@@ -80,6 +80,7 @@ export class Controllers {
     this.activePollMs = activePollMs;
     this.haPollMs = haPollMs;
     this.bootPollMs = bootPollMs;
+    this.busyRetryMs = busyRetryMs;
     this.links = new Map();
     this.statuses = new Map();
     this.transient = new Map();     // id → "booting" | "shutting-down"
@@ -227,10 +228,24 @@ export class Controllers {
     this.polling.add(id);
     const t0 = Date.now();
     try {
-      const si = await link.json("/json/si", undefined, { timeoutMs: 8000, waitMs: 15000 });
+      let si;
+      for (let attempt = 0; ; attempt++) {
+        try { si = await link.json("/json/si", undefined, { timeoutMs: 8000, waitMs: 15000 }); break; }
+        catch (e) {
+          // A busy ESP32 answers 503 or drops the connection now and then: it is
+          // there, so try again shortly instead of calling it offline.
+          if (attempt < 2 && isBusy(e) && !this.stopped && this.statuses.has(id)) { await sleep(this.busyRetryMs * (attempt + 1)); continue; }
+          throw e;
+        }
+      }
       this.#applySi(id, si, Date.now() - t0);
     } catch (e) {
-      if (this.statuses.has(id)) this.#setStatus(id, { online: false, error: e.message, latencyMs: null });
+      if (!this.statuses.has(id)) return this.status(id);
+      const st = this.statuses.get(id);
+      if (e.code === "HTTP_503" && st.online && st.lastSeen && Date.now() - Date.parse(st.lastSeen) < 60000) {
+        // still answering, only busy: keep it online and look again soon
+        this.nextPoll.set(id, Date.now() + 1000);
+      } else this.#setStatus(id, { online: false, error: e.message, latencyMs: null });
     } finally { this.polling.delete(id); }
     return this.status(id);
   }
@@ -359,6 +374,9 @@ export class Controllers {
     return s;
   }
 }
+
+// answered "busy" (503) or dropped the connection mid-way: worth another try
+const isBusy = e => e?.code === "HTTP_503" || e?.code === "ECONNRESET" || e?.code === "EPIPE" || /socket hang up/.test(e?.message || "");
 
 function normState(s) { return s === "on" || s === "off" ? s : "unavailable"; }
 
