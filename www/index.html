@@ -134,6 +134,9 @@ dialog,.patscroll,.colL,.colR{overscroll-behavior:contain}
 #effframes{display:grid;gap:2px}
 .effmsg{color:var(--warn);font-size:12px;margin-top:6px}
 .efffoot{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:10px 0 2px;margin-top:12px}
+.efflist .playing{color:var(--good);font-size:11px;white-space:nowrap;flex:none}
+.efflist .playing::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--good);margin-right:4px;vertical-align:1px;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.3}}
 .efflist .dcols i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:2px;border:1px solid #0008}
 .railgrp{display:flex;flex-direction:column;align-items:center;gap:10px}
 #patfavs{gap:7px}
@@ -349,7 +352,7 @@ label.slot.sel{border-color:var(--accent)}
     <span class="grow"></span><button id="livetake" class="mini" hidden title="WLED sends its live view to one device at a time. Show it here instead">Watch here</button><button id="livepause" class="mini" title="Freeze this strip so only your build moves (the lights keep running)">Pause</button></div>
   <canvas id="cvLive" title="What the lights are showing right now"></canvas>
   <div class="vhead" style="margin-top:10px" title="Your draft. It only reaches the lights when you press Send to lights">Your build <span class="note">Drag across a layer's row to move it; click the bar to pick a layer.</span>
-    <span class="grow"></span><label class="note inl" title="Play your build's effects here in the browser. It's an approximation: the real lights may move a little differently"><input type="checkbox" id="anim"> <span class="lg">Animate effects (approximate)</span><span class="sh">Animate</span></label></div>
+    <span class="grow"></span><span id="prevnote" class="note" hidden></span><button id="prevstop" class="mini on" hidden title="Stop the preview and show your build again">■ Stop preview</button><label class="note inl" title="Play your build's effects here in the browser. It's an approximation: the real lights may move a little differently"><input type="checkbox" id="anim"> <span class="lg">Animate effects (approximate)</span><span class="sh">Animate</span></label></div>
   <canvas id="cvBuild" title="Top bar: your build. Rows below: one per layer. Drag across a row to set which LEDs that layer covers; click the top bar to select the layer that owns an LED"></canvas>
   <div class="sendbar">
     <button id="gocart" class="primary" title="Review your draft build and send it to the lights"><span id="gocartlbl">Review &amp; send</span></button>
@@ -950,6 +953,7 @@ async function send() {
     // The lights now show the build: watch the real thing instead of the preview.
     if (livePaused) setLivePaused(false);
     if (animate && !autoSend) setAnimate(false);
+    stopPreview();
   } catch (e) { status("Couldn't send: " + e.message, true); }
 }
 
@@ -982,13 +986,15 @@ function drawLiveNow() {
 // of WLED's effects — or shows each layer's still color when animation is off.
 // The per-layer rows below it only change when the build does, so they're
 // drawn once into an offscreen canvas and copied in each frame.
+let effPrev = null, playingPl = -1;   // saved effect previewed on this strip; playlist running on the lights (see Effects tab)
 let animate = false, lanesCv = document.createElement("canvas"), lanesStale = true, t0 = performance.now();
 function colorAt(layers, p) { for (let i = layers.length - 1; i >= 0; i--) if (layers[i].on && covers(layers[i], p)) return layers[i].col[0]; return null; }
 const buildColorAt = p => colorAt(L, p);
 function drawBuildNow() {
   const lh = laneH(), H = STRIP_H + GAP + Math.max(1, L.length) * (lh + 2) + 12;
   const [ctx, W] = sizeCanvas(cvBuild, H); if (!COUNT) return;
-  if (animate) { const fr = WledSim.render(L, COUNT, (performance.now() - t0) / 1000); stripRow(ctx, W, 0, STRIP_H, p => gam(fr[p])); }
+  if (effPrev) { const mix = effMixer(effPrev.e, (performance.now() - effPrev.t0) / 1000)[2], P = effPrev.e.block + effPrev.e.gap; stripRow(ctx, W, 0, STRIP_H, p => gam(mix(p % P))); }
+  else if (animate) { const fr = WledSim.render(L, COUNT, (performance.now() - t0) / 1000); stripRow(ctx, W, 0, STRIP_H, p => gam(fr[p])); }
   else stripRow(ctx, W, 0, STRIP_H, p => gam(buildColorAt(p)));
   const dpr = devicePixelRatio || 1, LH = H - STRIP_H;
   if (lanesStale || lanesCv.width !== Math.round(W * dpr) || lanesCv.height !== Math.round(LH * dpr)) { drawLanes(W, LH, dpr); lanesStale = false; }
@@ -1035,9 +1041,9 @@ function animLoop(ts) {
   requestAnimationFrame(animLoop);
   if (document.hidden || !COUNT || ts - lastAnim < 33) return;
   const fxOn = animFx && $("#fxdlg").open;
-  if (!animate && !fxOn) return;
+  if (!animate && !fxOn && !effPrev) return;
   lastAnim = ts;
-  if (animate) drawBuildNow();
+  if (animate || effPrev) drawBuildNow();
   if (fxOn) drawFxPrev();
 }
 requestAnimationFrame(animLoop);
@@ -1062,7 +1068,7 @@ function connectWs() {
     if (typeof ev.data === "string") {
       try {
         const d = JSON.parse(ev.data);
-        if (d.state) { power = d.state.on; $("#bri").value = d.state.bri; renderPower(); }
+        if (d.state) { power = d.state.on; $("#bri").value = d.state.bri; renderPower(); setPlaying(d.state.on ? d.state.pl : -1); }
         if (d.info) {
           renderPowerChip(d.info);
           // frames stopped but the socket answers: the live view went to another device. Take it back once that one's gone.
@@ -2035,10 +2041,17 @@ addEventListener("pointerup", () => { if (effPainting) { effPainting = false; re
 // ---- preview: the whole strip plus one block close up ----
 let effRaf = 0, effT = 0, effLast = 0, effCur = -1, effPlaying = true, effDrawn = 0;
 $("#effplay").onclick = () => { effPlaying = !effPlaying; $("#effplay").textContent = effPlaying ? "⏸ Pause" : "▶ Play"; };
-function effFrameAt(t) {
-  const total = eff.frames.reduce((a, f) => a + f.hold, 0) || 1; t %= total;
-  for (let i = 0; i < eff.frames.length; i++) { if (t < eff.frames[i].hold) return [i, t]; t -= eff.frames[i].hold; }
-  return [eff.frames.length - 1, 0];
+function effFrameAt(e, t) {
+  const total = e.frames.reduce((a, f) => a + f.hold, 0) || 1; t %= total;
+  for (let i = 0; i < e.frames.length; i++) { if (t < e.frames[i].hold) return [i, t]; t -= e.frames[i].hold; }
+  return [e.frames.length - 1, 0];
+}
+// An effect at time t: [frame index, seconds into it, q => color of LED q of a block]
+function effMixer(e, t) {
+  const n = e.frames.length, [i, into] = effFrameAt(e, t), f = e.frames[i], prev = e.frames[(i - 1 + n) % n];
+  const tr = e.smooth ? Math.min(e.time, f.hold) : 0, k = tr ? Math.min(1, into / tr) : 1;
+  const cAt = (fr, q) => { const h = q < e.block ? effHex(e, fr.cells[q]) : null; return h ? rgb(h) : [0, 0, 0]; };
+  return [i, into, q => { const b = cAt(f, q); if (k >= 1) return b; const a = cAt(prev, q); return a.map((v, c) => v + (b[c] - v) * k); }];
 }
 function effTick(ts) {
   if (!$("#effdlg").open) { effRaf = 0; effLast = 0; return; }
@@ -2047,10 +2060,7 @@ function effTick(ts) {
   effLast = ts;
   if (ts - effDrawn < 33 || !COUNT || !eff.frames.length) return;
   effDrawn = ts;
-  const n = eff.frames.length, [i, into] = effFrameAt(effT), f = eff.frames[i], prev = eff.frames[(i - 1 + n) % n];
-  const tr = eff.smooth ? Math.min(eff.time, f.hold) : 0, k = tr ? Math.min(1, into / tr) : 1, P = eff.block + eff.gap;
-  const cAt = (fr, q) => { const h = q < eff.block ? effHex(eff, fr.cells[q]) : null; return h ? rgb(h) : [0, 0, 0]; };
-  const mix = q => { const b = cAt(f, q); if (k >= 1) return b; const a = cAt(prev, q); return a.map((v, c) => v + (b[c] - v) * k); };
+  const n = eff.frames.length, [i, , mix] = effMixer(eff, effT), P = eff.block + eff.gap;
   const [ctx, W] = sizeCanvas($("#cvEff"), 22); stripRow(ctx, W, 0, 22, p => gam(mix(p % P)));
   const [bx, BW] = sizeCanvas($("#cvEffBlock"), 30), cw = Math.min(40, BW / P);
   bx.fillStyle = "#000"; bx.fillRect(0, 0, BW, 30);
@@ -2166,6 +2176,22 @@ $("#effsave").onclick = () => saveEff(false);
 $("#effsavenew").onclick = () => saveEff(true);
 
 // ---- Effects tab ----
+// Preview: a saved effect plays on the "Your build" strip (in the browser only)
+function startPreview(ent) {
+  const e = { ...effDefault(), ...structuredClone(ent.def || {}) };
+  if (!e.frames.length) e.frames = genFrames(e);
+  effPrev = { pl: ent.pl, e, t0: performance.now() };
+  $("#prevnote").textContent = "Previewing " + ent.name; $("#prevnote").hidden = $("#prevstop").hidden = false;
+  renderEffects(); drawBuild();
+}
+function stopPreview() {
+  if (!effPrev) return;
+  effPrev = null; $("#prevnote").hidden = $("#prevstop").hidden = true;
+  renderEffects(); drawBuild();
+}
+$("#prevstop").onclick = stopPreview;
+// The playlist running on the lights (WLED's state.pl, -1 = none), for the Now playing mark
+function setPlaying(pl) { pl = pl ?? -1; if (pl === playingPl) return; playingPl = pl; renderEffects(); }
 function renderEffects() {
   const el = $("#efflist"); if (!el) return;
   const list = (store.effects || []).slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -2174,7 +2200,9 @@ function renderEffects() {
     return `<div class="row" data-pl="${e.pl}">
       <span class="dcols">${(d.colors || []).map(c => `<i style="background:${c === "off" ? "#000" : c}"></i>`).join("")}</span>
       <span class="nm" data-act="edit" title="Open it in the effect builder">${esc(e.name)}</span>
+      ${e.pl === playingPl ? `<span class="playing" title="This effect is playing on the lights now">Now playing</span>` : ""}
       <span class="meta">${gone ? `<span class="warn">missing on the controller</span>` : `${mo ? esc(mo[1]) + " · " : ""}${e.frames.length} frames`}</span>
+      <button class="mini${effPrev?.pl === e.pl ? " on" : ""}" data-act="prev" title="${effPrev?.pl === e.pl ? "Stop the preview" : "Preview it on the Your build strip (the lights are unchanged)"}">${effPrev?.pl === e.pl ? "■ Stop" : "Preview"}</button>
       <button class="mini" data-act="play" title="Start it on the lights">Play</button>
       <button class="mini" data-act="edit" title="Open it in the effect builder">Edit</button>
       <button class="mini danger" data-act="del" title="Delete this effect and its frames from the controller">×</button></div>`;
@@ -2184,12 +2212,14 @@ $("#efflist").addEventListener("click", async e => {
   const a = e.target.dataset.act, row = e.target.closest(".row"); if (!a || !row) return;
   const ent = store.effects.find(x => x.pl === +row.dataset.pl); if (!ent) return;
   try {
-    if (a === "play") { await api("/json/state", { ps: ent.pl }); dirty = true; sentSnap = null; renderSendState(); status("Playing " + ent.name + " on the lights"); }
+    if (a === "prev") { if (effPrev?.pl === ent.pl) stopPreview(); else startPreview(ent); }
+    if (a === "play") { await api("/json/state", { ps: ent.pl }); setPlaying(ent.pl); dirty = true; sentSnap = null; renderSendState(); status("Playing " + ent.name + " on the lights"); }
     if (a === "edit") openEff(ent);
     if (a === "del") {
       if (!confirm(`Delete effect “${ent.name}” and its ${ent.frames.length} frames from the controller?`)) return;
       status("Deleting " + ent.name + "…");
       await rewritePresets(file => { for (const id of [ent.pl, ...ent.frames]) delete file[id]; }, "Deleting " + ent.name);
+      if (effPrev?.pl === ent.pl) stopPreview();
       updateStore(st => { st.effects = st.effects.filter(x => x.pl !== ent.pl); });
       if (eff.pl === ent.pl) eff.pl = 0;
       status("Deleted " + ent.name);
@@ -2456,7 +2486,7 @@ async function importState() {
   L = (st.seg || []).filter(s => s.stop > s.start).map(norm);
   devSegs = (st.seg || []).length;
   focus = clamp(st.mainseg ?? 0, 0, Math.max(0, L.length - 1)); checked.clear();
-  power = st.on; $("#bri").value = st.bri; $("#tt").value = (st.transition ?? 7) / 10; renderPower();
+  power = st.on; $("#bri").value = st.bri; $("#tt").value = (st.transition ?? 7) / 10; renderPower(); setPlaying(st.on ? st.pl : -1);
   dirty = false; sentSnap = L.map(x => JSON.stringify(x)); renderSendState(); renderAll();
 }
 (async () => {
