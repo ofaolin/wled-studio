@@ -106,6 +106,35 @@ dialog,.patscroll,.colL,.colR{overscroll-behavior:contain}
 .stepper button{width:30px;height:30px;padding:0;font-size:16px;line-height:1}
 .stepper input{width:46px;text-align:center}
 .rail-sep{width:28px;border-top:1px solid var(--line);flex:none}
+/* custom effect builder */
+.effprev{flex:1 1 100%;order:9;display:grid;gap:5px;min-width:0}
+#effdlg .dlghead{flex-wrap:wrap}
+.effprev .inl{font-size:12px}
+#cvEff,#cvEffBlock{width:100%;display:block;border-radius:4px}
+.motions{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:6px}
+.motion{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:7px 8px;text-align:left;font-size:12px}
+.motion.on{border-color:var(--accent);background:#1c2a44}
+.mini3{display:grid;gap:2px}
+.mini3 div{display:flex;gap:1px;height:5px}
+.mini3 i{flex:1;border-radius:1px;background:#262b36}
+.effcols{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:8px 0 2px 6px}
+.effcols .paint{width:34px;height:34px;display:grid;place-items:center}
+.effcols .paint.add{background:var(--bg);border:1px dashed var(--dim);outline:none;color:var(--text);font-size:20px;line-height:1}
+.paint.dark{background:#000;color:var(--dim);font-size:9px}
+.effnums{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.effnums .stepper .sl1{min-width:78px}
+.efr{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;border:1px solid transparent}
+.efr.now{border-color:var(--accent);background:#1c2a44}
+.efr .n{width:20px;text-align:right;color:var(--dim);font-size:11px;flex:none}
+.ecells{display:flex;gap:2px;flex:1;min-width:0;user-select:none;touch-action:none}
+.ec{flex:1;min-width:5px;max-width:26px;height:22px;border-radius:3px;border:1px solid #0008;cursor:crosshair}
+.ec.offc{background:repeating-linear-gradient(45deg,#1b1f27 0 4px,#252a35 4px 8px)}
+.efr input.ehold{width:58px;flex:none}
+.efr button{flex:none}
+#effframes{display:grid;gap:2px}
+.effmsg{color:var(--warn);font-size:12px;margin-top:6px}
+.efffoot{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:10px 0 2px;margin-top:12px}
+.efflist .dcols i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:2px;border:1px solid #0008}
 .railgrp{display:flex;flex-direction:column;align-items:center;gap:10px}
 #patfavs{gap:7px}
 #patfavs .fav{width:30px;height:30px;border-radius:6px}
@@ -253,6 +282,13 @@ label.slot.sel{border-color:var(--accent)}
   .stepper .sl1{min-width:72px}
   .rail{position:static;flex:none;border:1px solid var(--line);border-radius:10px;box-shadow:none;max-height:none;padding:12px 8px;transition:none}
   .rail .paint{width:42px;height:42px}
+  .motions{grid-template-columns:1fr 1fr}
+  .effcols .paint{width:40px;height:40px}
+  .ec{height:30px;min-width:4px}
+  .efr{gap:4px;padding:3px 2px}
+  .efr .n{width:16px}
+  .efr input.ehold{width:46px;min-height:34px;padding:2px 4px}
+  .efr button.mini{min-height:34px;padding:0;width:30px}
   .dlgbody{padding:10px 10px 24px}
   .dlghead{flex-wrap:wrap;padding:10px}
   #fxsearch{order:5;flex:1 1 100%!important;max-width:none!important}
@@ -329,6 +365,7 @@ label.slot.sel{border-color:var(--accent)}
     <div id="layers"></div>
     <div class="btns">
       <button id="openpat" class="primary" title="Draw a repeating color pattern (e.g. red-green-white) and turn it into layers"><span class="lg">Build a pattern…</span><span class="sh">Pattern…</span></button>
+      <button id="openeff" title="Make your own animated effect (e.g. a color growing out from the center of each block), saved on the controller"><span class="lg">Custom effect…</span><span class="sh">Effect…</span></button>
       <button id="add" title="Add one layer covering the whole strip">+ Layer</button>
       <button id="chkall" title="Check every layer, so editor changes apply to all of them">Check all</button>
       <button id="chknone" title="Uncheck all layers, so the editor only changes the selected one">Uncheck</button>
@@ -344,6 +381,7 @@ label.slot.sel{border-color:var(--accent)}
         <button data-lib="draft" class="on" title="Your draft build: what will go to the lights when you press Send"><span class="lg">Draft build</span><span class="sh">Draft</span><span id="draftdot" class="dot2" hidden></span></button>
         <button data-lib="scenes" title="Scenes: saved copies of a build, stored on the controller as WLED presets (they also show up in WLED's UI and Home Assistant)">Scenes</button>
         <button data-lib="playlists" title="Playlists: scenes shown one after another on a timer, stored on the controller">Playlists</button>
+        <button data-lib="effects" title="Your custom effects: animations you built frame by frame, stored on the controller">Effects</button>
 
       </div>
       <div data-libpane="draft">
@@ -387,6 +425,11 @@ label.slot.sel{border-color:var(--accent)}
       <hr>
       <div class="btns" style="margin-top:0"><button id="plnewf" class="mini" title="Make a folder to group playlists">+ Folder</button></div>
       <div id="playlists" class="list"></div>
+      </div>
+      <div data-libpane="effects" hidden>
+        <div class="btns" style="margin-top:0"><button id="effnew" class="primary" title="Start a new custom effect">+ New effect</button></div>
+        <p class="muted">Custom effects are flip-books: each frame is saved on the controller, and a playlist plays them in a loop, so they keep running with this page closed (and show up as playlists in WLED's UI and Home Assistant).</p>
+        <div id="efflist" class="list efflist"></div>
       </div>
     </section>
   </div>
@@ -446,6 +489,54 @@ label.slot.sel{border-color:var(--accent)}
       <button id="zones" title="Make one layer per color, each covering its own stretch of the strip">Split into zones</button>
     </div>
   </div>
+  </div>
+</dialog>
+
+<dialog id="effdlg" class="dlg">
+  <div class="dlghead"><h2 id="efftitle">Custom effect</h2><span class="grow"></span>
+    <button id="effclose" class="mini" title="Close (Esc). Your work stays here until you start a new effect" autofocus>✕</button>
+    <div class="effprev">
+      <canvas id="cvEff" title="Preview on the whole strip"></canvas>
+      <canvas id="cvEffBlock" title="One block, close up"></canvas>
+      <div class="inl"><button id="effplay" class="mini" title="Pause or play the preview">⏸ Pause</button><span id="efffr" class="muted"></span>
+        <span class="grow"></span><span id="effinfo" class="muted"></span></div>
+    </div>
+  </div>
+  <div class="dlgbody">
+    <h3 title="How the colors change">1 · Motion</h3>
+    <div class="motions" id="effmotions"></div>
+
+    <h3 title="The colors it cycles through, in order">2 · Colors <span class="muted">in the order they take turns</span></h3>
+    <div class="effcols" id="effcols"></div>
+    <div class="inl" style="margin-top:6px"><select id="effset" title="Start from one of the color sets"></select></div>
+
+    <h3>3 · Size &amp; timing</h3>
+    <div class="qfill effnums">
+      <div class="stepper" title="How many LEDs each repeating block has. The effect plays in every block along the strip"><span class="sl1">Block</span><button data-es="block" data-d="-1">−</button><input id="e-block" type="number" min="1" max="64"><button data-es="block" data-d="1">+</button><span class="sl2">LEDs</span></div>
+      <div class="stepper" title="Dark LEDs between blocks"><span class="sl1">Gap</span><button data-es="gap" data-d="-1">−</button><input id="e-gap" type="number" min="0" max="32"><button data-es="gap" data-d="1">+</button><span class="sl2">dark</span></div>
+      <div class="stepper" title="How many LEDs change color with each step. More = fewer frames and a faster, chunkier motion"><span class="sl1">Each step</span><button data-es="step" data-d="-1">−</button><input id="e-step" type="number" min="1" max="32"><button data-es="step" data-d="1">+</button><span class="sl2">LEDs</span></div>
+      <div class="stepper" title="Seconds per step (how fast it moves)"><span class="sl1">Step time</span><button data-es="time" data-d="-0.1">−</button><input id="e-time" type="number" min="0.1" max="10" step="0.1"><button data-es="time" data-d="0.1">+</button><span class="sl2">s</span></div>
+      <div class="stepper" title="Extra seconds to rest once a color has filled the block"><span class="sl1">Pause on full</span><button data-es="pause" data-d="-0.5">−</button><input id="e-pause" type="number" min="0" max="60" step="0.5"><button data-es="pause" data-d="0.5">+</button><span class="sl2">s</span></div>
+    </div>
+    <label class="inl" style="margin-top:8px" title="Fade from one step into the next instead of switching instantly"><input type="checkbox" id="effsmooth"> Smooth (fade between steps)</label>
+
+    <h3 title="Every step of the animation. Tap or drag across boxes to repaint them with the selected color">4 · Frames <span class="muted" id="effcount"></span></h3>
+    <p class="muted" style="margin:0 0 6px">Fine-tune any frame: pick a color above (or the eraser), then tap or drag across a frame's boxes. Times are seconds.</p>
+    <div id="effframes"></div>
+    <div class="btns">
+      <button id="effaddfr" class="mini" title="Add a copy of the last frame at the end">+ Frame</button>
+      <button id="effregen" class="mini" title="Throw away hand edits and redraw the frames from the motion settings">Redraw from motion</button>
+    </div>
+    <div id="effmsg" class="effmsg"></div>
+
+    <div class="efffoot">
+      <div class="inl">
+        <input id="effname" type="text" placeholder="Effect name" class="grow" title="Name for this effect (also the playlist's name in WLED)">
+        <button id="efftry" title="Play it on the real lights from this page (stops when you close this window)">▶ Try on lights</button>
+        <button id="effsave" class="primary" title="Save it on the controller so it can run on its own">Save effect</button>
+        <button id="effsavenew" hidden title="Save as a separate new effect, leaving the original as it was">Save as new</button>
+      </div>
+    </div>
   </div>
 </dialog>
 
@@ -534,7 +625,8 @@ function normStore(d) {
   const arr = v => Array.isArray(v) ? v : [], obj = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
   return { v: 1, favFx: arr(d.favFx), favColors: arr(d.favColors), mySets: arr(d.mySets),
     folders: { scenes: arr(d.folders?.scenes), playlists: arr(d.folders?.playlists) },
-    inFolder: { scenes: obj(d.inFolder?.scenes), playlists: obj(d.inFolder?.playlists) } };
+    inFolder: { scenes: obj(d.inFolder?.scenes), playlists: obj(d.inFolder?.playlists) },
+    effects: arr(d.effects).filter(e => e && e.pl && Array.isArray(e.frames)) };
 }
 let store = normStore({});
 const fetchStore = () => queued(() => fetch(BASE + STORE_FILE, { cache: "no-store" })).then(r => r.ok ? r.json() : {}).catch(() => null);
@@ -557,7 +649,8 @@ function renderStoreViews() {
   const fx = L[focus]?.fx, on = store.favFx.includes(fx);
   document.querySelectorAll('[data-act="favfx"]').forEach(star => { star.classList.toggle("on", on); star.textContent = on ? "★" : "☆"; star.title = on ? "Remove from favorite effects" : "Add to favorite effects"; });
   if ($("#fxdlg").open) renderFxDialog();
-  renderScenes(); renderPlaylists(); renderFolderSelects(); renderPlRows();
+  renderScenes(); renderPlaylists(); renderFolderSelects(); renderPlRows(); renderEffects();
+  $("#effset").innerHTML = effSetOptions();
 }
 // Per-browser conveniences (where you were in a list); fine to lose.
 const ui = (() => { let d = {}; try { d = JSON.parse(localStorage.getItem("wledStudioUI") || "{}"); } catch {} return d; })();
@@ -1515,10 +1608,355 @@ $("#zones").onclick = () => {
   renderAll(); changed(); patdlg.close();
 };
 
+// ---------- custom effects ----------
+// WLED can't run new effect code, so a custom effect is a flip-book: every
+// frame is one repeating block pattern (like the pattern builder's), saved on
+// the controller as its own preset, and a playlist steps through the frames in
+// a loop, so it runs with this page closed. Those presets are hidden from the
+// Scenes and Playlists tabs (the Effects tab lists the effects instead), and
+// the recipe is kept in the studio file so an effect can be reopened later.
+const MOTIONS = [
+  ["center", "Grow from center", "Each new color grows out from the middle of every block"],
+  ["ends", "Close in from ends", "Each new color comes in from both ends of every block and meets in the middle"],
+  ["right", "Wipe →", "Each new color wipes across every block, left to right"],
+  ["left", "Wipe ←", "Each new color wipes across every block, right to left"],
+  ["pingpong", "Back & forth", "Colors wipe across, alternating direction each time"],
+  ["sparkle", "Sparkle in", "Each new color appears a few random LEDs at a time"],
+  ["chase", "Chase", "The colors march along the block in a loop"],
+  ["flash", "Flash", "Every block switches to the next color all at once"],
+];
+const MAXF = 64;
+const r1 = v => Math.round(v * 10) / 10;
+const effDefault = () => ({ pl: 0, name: "", motion: "center", colors: ["#ff0000", "#00ff00", "#ffffff"], block: 12, gap: 0, step: 1, time: 0.3, pause: 1, smooth: false, edited: false, frames: [] });
+let eff = effDefault(), effPaint = 0;
+const effOwned = () => new Set((store.effects || []).flatMap(e => [e.pl, ...e.frames]));
+const effHex = (e, c) => c < 0 || c == null || !e.colors[c] || e.colors[c] === "off" ? null : e.colors[c];
+
+// rank[i]: in which step LED i of a block takes the new color (lower = sooner)
+function rankFor(motion, N, j) {
+  const idx = [...Array(N).keys()];
+  if (motion === "center" || motion === "ends") {
+    const d = idx.map(i => Math.abs(i - (N - 1) / 2)), rings = [...new Set(d)].sort((a, b) => a - b), r = d.map(x => rings.indexOf(x));
+    return motion === "center" ? r : r.map(x => rings.length - 1 - x);
+  }
+  if (motion === "sparkle") {        // a fixed shuffle per color change: looks random, saves the same every time
+    let sd = 1234567 + j * 7919; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+    const order = idx.slice(); for (let i = N - 1; i > 0; i--) { const k = Math.floor(rnd() * (i + 1)); [order[i], order[k]] = [order[k], order[i]]; }
+    const r = Array(N); order.forEach((pos, k) => r[pos] = k); return r;
+  }
+  const rightward = motion === "right" || (motion === "pingpong" && j % 2 === 0);
+  return rightward ? idx : idx.map(i => N - 1 - i);
+}
+// The frames a motion makes. cells hold an index into colors (-1 = off).
+function genFrames(e, N = e.block) {
+  let cols = e.colors.map((_, i) => i);
+  if (cols.length === 1) cols = [0, -1];            // one color: it grows in from dark, then back out
+  const C = cols.length, step = Math.max(1, e.step), out = [], full = c => Array(N).fill(c);
+  if (e.motion === "flash") return cols.map(c => ({ cells: full(c), hold: r1(e.time + e.pause) }));
+  if (e.motion === "chase") {
+    const w = Math.max(1, Math.round(N / C)), base = [...Array(N).keys()].map(i => cols[Math.floor(i / w) % C]);
+    for (let sh = 0; sh < N; sh += step) out.push({ cells: base.map((_, i) => base[((i - sh) % N + N) % N]), hold: e.time });
+    return out;
+  }
+  for (let j = 0; j < C; j++) {
+    const a = cols[j], b = cols[(j + 1) % C], rank = rankFor(e.motion, N, j), T = Math.ceil((Math.max(...rank) + 1) / step);
+    for (let t = 1; t <= T; t++) out.push({ cells: rank.map(r => r < t * step ? b : a), hold: t === T ? r1(e.time + e.pause) : e.time });
+  }
+  return out;
+}
+function effRuns(e, cells) {
+  const out = []; let i = 0;
+  while (i < cells.length) {
+    let j = i; const h = effHex(e, cells[i]);
+    while (j + 1 < cells.length && effHex(e, cells[j + 1]) === h) j++;
+    if (h) out.push({ h, pos: i, w: j - i + 1 });
+    i = j + 1;
+  }
+  return out;
+}
+// One frame as WLED segments; ids from the frame's own count up to clearTo are emptied
+function effSegs(e, f, clearTo) {
+  const P = e.block + e.gap, seg = effRuns(e, f.cells).map((x, k) => ({ id: k, start: x.pos, stop: COUNT, grp: x.w, spc: P - x.w, of: 0, on: true, bri: 255,
+    fx: 0, pal: 0, rev: false, mi: false, sel: k === 0, frz: false, col: [rgb(x.h), [0, 0, 0], [0, 0, 0]] }));
+  if (!seg.length) seg.push({ id: 0, start: 0, stop: COUNT, grp: 1, spc: 0, of: 0, on: true, bri: 255, fx: 0, pal: 0, sel: true, frz: false, col: [[0, 0, 0], [0, 0, 0], [0, 0, 0]] });
+  for (let k = seg.length; k < clearTo; k++) seg.push({ id: k, stop: 0 });
+  return seg;
+}
+const effMaxRuns = e => Math.max(1, ...e.frames.map(f => effRuns(e, f.cells).length));
+const effLoop = e => r1(e.frames.reduce((a, f) => a + f.hold, 0));
+
+// ---- the dialog ----
+function miniHtml(m) {     // three moments of the motion, drawn with red → green on 7 LEDs
+  const fr = genFrames({ ...effDefault(), motion: m, colors: ["#e02020", "#20c040"], block: 7, step: 1 }), T = m === "flash" ? 2 : m === "chase" ? 7 : 4;
+  const pick = m === "flash" ? [0, 1, 0] : [0, Math.floor(T / 2) - (m === "chase" ? 1 : 0), T - 1].map(i => Math.min(i, fr.length - 1));
+  return `<span class="mini3">${pick.map(i => `<div>${fr[i].cells.map(c => `<i style="${c >= 0 ? "background:" + ["#e02020", "#20c040"][c] : ""}"></i>`).join("")}</div>`).join("")}</span>`;
+}
+function effSetOptions() {
+  const groups = [["★ My sets", Object.fromEntries(store.mySets.map(x => [x.name, x.colors]))], ...Object.entries(SETS)];
+  return `<option value="">Use a color set…</option>` + groups.filter(([, v]) => Object.keys(v).length).map(([g, v]) =>
+    `<optgroup label="${esc(g)}">${Object.keys(v).map(n => `<option value="${esc(g + "|" + n)}">${esc(n)}</option>`).join("")}</optgroup>`).join("");
+}
+function renderEffCols() {
+  $("#effcols").innerHTML = eff.colors.map((c, i) => `<div class="pw">
+      <button class="paint${c === "off" ? " dark" : ""}${i === effPaint ? " sel" : ""}" data-ep="${i}" style="${c === "off" ? "" : "background:" + c}"
+        title="${c === "off" ? "Dark: the lights go off for this part of the cycle" : i === effPaint ? "Selected: tap again to change this color" : "Select this color (for painting frames); tap again to change it"}">${c === "off" ? "off" : ""}</button>
+      ${i === effPaint && c !== "off" ? `<input type="color" class="pick" value="${c}" title="Change this color">` : ""}
+      ${eff.colors.length > 1 ? `<span class="px" data-edel="${i}" title="Remove this color">×</span>` : ""}</div>`).join("") +
+    `<div class="pw"><button class="paint add" data-eadd="color" title="Add a color (opens the color picker)">+</button></div>
+     <button class="mini" data-eadd="off" title="Add a dark turn: the block goes off for that part of the cycle">+ Dark</button>
+     <div class="pw"><button class="paint offc${effPaint === -1 ? " sel" : ""}" data-ep="-1" title="Eraser: paint frame boxes off">${ERASER}</button></div>`;
+}
+function renderEffFrames() {
+  $("#effframes").innerHTML = eff.frames.map((f, i) => `<div class="efr${i === effCur ? " now" : ""}" data-f="${i}"><span class="n">${i + 1}</span>
+    <div class="ecells">${f.cells.map((c, k) => { const h = effHex(eff, c); return `<i class="ec${h ? "" : " offc"}" data-k="${k}"${h ? ` style="background:${h}"` : ""}></i>`; }).join("")}</div>
+    <input type="number" class="ehold" min="0.1" max="60" step="0.1" value="${f.hold}" title="Seconds to show this frame">
+    <button class="mini" data-fa="dup" title="Duplicate this frame">⧉</button><button class="mini danger" data-fa="del" title="Delete this frame">×</button></div>`).join("");
+}
+// Counts, warnings and the save button state
+function renderEffInfo() {
+  const n = eff.frames.length, own = store.effects.find(e => e.pl === eff.pl), runs = effMaxRuns(eff);
+  let free = 0; for (let i = 1; i <= 250; i++) if (!presets[i] || !Object.keys(presets[i]).length) free++;
+  if (own) free += own.frames.length + 1;
+  $("#effcount").textContent = `· ${n} frame${n === 1 ? "" : "s"} · ${effLoop(eff)} s per loop`;
+  $("#effinfo").textContent = `${COUNT ? Math.ceil(COUNT / (eff.block + eff.gap)) : "?"} blocks · uses ${n + 1} of ${free} free preset slots`;
+  const msgs = [];
+  if (eff.edited) msgs.push("Frames have hand edits, so changing the motion, colors or sizes above won't redraw them. Press Redraw from motion to start over.");
+  if (n > MAXF) msgs.push(`That's ${n} frames; the most is ${MAXF}. Use a bigger step, a smaller block or fewer colors.`);
+  if (n + 1 > free) msgs.push(`Not enough free preset slots on the controller (${free}).`);
+  if (runs > MAXSEG) msgs.push(`A frame has ${runs} color blocks; this controller allows ${MAXSEG} layers.`);
+  if (!n) msgs.push("Add at least one frame.");
+  $("#effmsg").innerHTML = msgs.map(esc).join("<br>");
+  const bad = n > MAXF || n + 1 > free || runs > MAXSEG || !n;
+  $("#effsave").disabled = bad; $("#effsavenew").disabled = bad; $("#efftry").disabled = !n || runs > MAXSEG;
+  $("#effsave").textContent = own ? "Save changes" : "Save effect"; $("#effsavenew").hidden = !own;
+  $("#efftitle").textContent = own ? "Edit " + own.name : "Custom effect";
+}
+function renderEff() {
+  $("#effmotions").innerHTML = MOTIONS.map(([k, n, tip]) => `<button class="motion${eff.motion === k ? " on" : ""}" data-m="${k}" title="${esc(tip)}">${miniHtml(k)}<span>${esc(n)}</span></button>`).join("");
+  renderEffCols();
+  for (const k of ["block", "gap", "step", "time", "pause"]) $("#e-" + k).value = eff[k];
+  $("#effsmooth").checked = eff.smooth; $("#effname").value = eff.name;
+  renderEffFrames(); renderEffInfo();
+}
+// A setting changed: redraw the frames from the motion unless they've been hand-edited
+function effChanged() {
+  if (!eff.edited) eff.frames = genFrames(eff);
+  else eff.frames.forEach(f => { f.cells = f.cells.slice(0, eff.block).map(c => c < eff.colors.length ? c : -1); while (f.cells.length < eff.block) f.cells.push(-1); });
+  effPaint = clamp(effPaint, -1, eff.colors.length - 1);
+  renderEff();
+}
+function openEff(entry) {
+  if (entry) eff = { ...effDefault(), ...structuredClone(entry.def || {}), pl: entry.pl, name: entry.name };
+  if (!eff.frames.length) eff.frames = genFrames(eff);
+  effPaint = 0; effT = 0; effCur = -1;
+  $("#effdlg").showModal(); renderEff();
+  if (!effRaf) effRaf = requestAnimationFrame(effTick);
+}
+$("#openeff").onclick = () => openEff();
+$("#effnew").onclick = () => { eff = effDefault(); openEff(); };
+$("#effclose").onclick = () => $("#effdlg").close();
+$("#effdlg").addEventListener("close", () => stopTry());
+$("#effdlg").addEventListener("click", e => { if (e.target.id === "effdlg") $("#effdlg").close(); });
+
+$("#effmotions").addEventListener("click", e => { const b = e.target.closest("[data-m]"); if (b) { eff.motion = b.dataset.m; effChanged(); } });
+$("#effset").addEventListener("change", e => {
+  const [g, n] = e.target.value.split("|"), cs = g === "★ My sets" ? store.mySets.find(x => x.name === n)?.colors : SETS[g]?.[n];
+  e.target.value = ""; if (!cs) return;
+  eff.colors = cs.slice(); effPaint = 0; effChanged();
+});
+$("#effcols").addEventListener("click", e => {
+  const del = e.target.closest("[data-edel]");
+  if (del) {
+    const k = +del.dataset.edel; eff.colors.splice(k, 1);
+    eff.frames.forEach(f => f.cells = f.cells.map(c => c === k ? -1 : c > k ? c - 1 : c));
+    if (effPaint >= k) effPaint = Math.max(0, effPaint - 1);
+    return effChanged();
+  }
+  const add = e.target.closest("[data-eadd]");
+  if (add) {
+    const dark = add.dataset.eadd === "off";
+    eff.colors.push(dark ? "off" : "#ffffff"); effPaint = eff.colors.length - 1; effChanged();
+    if (!dark) { const pk = $("#effcols .pick"); try { pk.showPicker(); } catch { pk.click(); } }
+    return;
+  }
+  const b = e.target.closest("[data-ep]"); if (b && +b.dataset.ep !== effPaint) { effPaint = +b.dataset.ep; renderEffCols(); }
+});
+$("#effcols").addEventListener("input", e => {
+  if (!e.target.classList.contains("pick")) return;
+  eff.colors[effPaint] = e.target.value; e.target.previousElementSibling.style.background = e.target.value; renderEffFrames();
+});
+const ES_LIM = { block: [1, 64], gap: [0, 32], step: [1, 32], time: [0.1, 10], pause: [0, 60] };
+function setEffNum(k, v) {
+  const [lo, hi] = ES_LIM[k], old = eff[k];
+  v = clamp(k === "time" || k === "pause" ? r1(+v || 0) : Math.round(+v || 0), lo, hi);
+  eff[k] = v;
+  if (eff.edited && (k === "time" || k === "pause")) {        // keep hand-edited frames, but retime the ones that used the old values
+    const was = k === "time" ? [old, r1(old + eff.pause)] : [eff.time, r1(eff.time + old)], now = [eff.time, r1(eff.time + eff.pause)];
+    eff.frames.forEach(f => { if (f.hold === was[1]) f.hold = now[1]; else if (f.hold === was[0]) f.hold = now[0]; });
+  }
+  if (k === "gap") { $("#e-gap").value = v; renderEffInfo(); } else effChanged();
+}
+document.querySelector(".effnums").addEventListener("click", e => { const b = e.target.closest("[data-es]"); if (b) setEffNum(b.dataset.es, eff[b.dataset.es] + +b.dataset.d); });
+for (const k of Object.keys(ES_LIM)) $("#e-" + k).addEventListener("change", e => setEffNum(k, e.target.value));
+$("#effsmooth").onchange = e => { eff.smooth = e.target.checked; };
+$("#effname").oninput = e => { eff.name = e.target.value; };
+$("#effregen").onclick = () => { if (eff.edited && !confirm("Throw away your frame edits and redraw from the motion?")) return; eff.edited = false; effChanged(); };
+$("#effaddfr").onclick = () => { const last = eff.frames[eff.frames.length - 1]; eff.frames.push(last ? structuredClone(last) : { cells: Array(eff.block).fill(-1), hold: eff.time }); eff.edited = true; renderEffFrames(); renderEffInfo(); };
+$("#effframes").addEventListener("click", e => {
+  const a = e.target.dataset.fa; if (!a) return;
+  const i = +e.target.closest(".efr").dataset.f;
+  if (a === "dup") eff.frames.splice(i + 1, 0, structuredClone(eff.frames[i]));
+  if (a === "del") eff.frames.splice(i, 1);
+  eff.edited = true; renderEffFrames(); renderEffInfo();
+});
+$("#effframes").addEventListener("change", e => {
+  if (!e.target.classList.contains("ehold")) return;
+  const f = eff.frames[+e.target.closest(".efr").dataset.f]; f.hold = clamp(r1(+e.target.value || 0.1), 0.1, 60); e.target.value = f.hold; eff.edited = true; renderEffInfo();
+});
+// painting frame boxes (tap or drag, across frames too)
+let effPainting = false;
+function paintEc(el) {
+  const f = eff.frames[+el.closest(".efr").dataset.f], k = +el.dataset.k;
+  if (!f || f.cells[k] === effPaint) return;
+  f.cells[k] = effPaint; const h = effHex(eff, effPaint);
+  el.className = "ec" + (h ? "" : " offc"); el.style.background = h || "";
+  if (!eff.edited) { eff.edited = true; renderEffInfo(); }
+}
+$("#effframes").addEventListener("pointerdown", e => { const el = e.target.closest(".ec"); if (!el) return; effPainting = true; e.preventDefault(); paintEc(el); });
+$("#effframes").addEventListener("pointermove", e => { if (!effPainting) return; const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".ec"); if (el) paintEc(el); });
+addEventListener("pointerup", () => { if (effPainting) { effPainting = false; renderEffInfo(); } });
+
+// ---- preview: the whole strip plus one block close up ----
+let effRaf = 0, effT = 0, effLast = 0, effCur = -1, effPlaying = true, effDrawn = 0;
+$("#effplay").onclick = () => { effPlaying = !effPlaying; $("#effplay").textContent = effPlaying ? "⏸ Pause" : "▶ Play"; };
+function effFrameAt(t) {
+  const total = eff.frames.reduce((a, f) => a + f.hold, 0) || 1; t %= total;
+  for (let i = 0; i < eff.frames.length; i++) { if (t < eff.frames[i].hold) return [i, t]; t -= eff.frames[i].hold; }
+  return [eff.frames.length - 1, 0];
+}
+function effTick(ts) {
+  if (!$("#effdlg").open) { effRaf = 0; effLast = 0; return; }
+  effRaf = requestAnimationFrame(effTick);
+  if (effLast && effPlaying) effT += Math.min(0.25, (ts - effLast) / 1000);
+  effLast = ts;
+  if (ts - effDrawn < 33 || !COUNT || !eff.frames.length) return;
+  effDrawn = ts;
+  const n = eff.frames.length, [i, into] = effFrameAt(effT), f = eff.frames[i], prev = eff.frames[(i - 1 + n) % n];
+  const tr = eff.smooth ? Math.min(eff.time, f.hold) : 0, k = tr ? Math.min(1, into / tr) : 1, P = eff.block + eff.gap;
+  const cAt = (fr, q) => { const h = q < eff.block ? effHex(eff, fr.cells[q]) : null; return h ? rgb(h) : [0, 0, 0]; };
+  const mix = q => { const b = cAt(f, q); if (k >= 1) return b; const a = cAt(prev, q); return a.map((v, c) => v + (b[c] - v) * k); };
+  const [ctx, W] = sizeCanvas($("#cvEff"), 22); stripRow(ctx, W, 0, 22, p => gam(mix(p % P)));
+  const [bx, BW] = sizeCanvas($("#cvEffBlock"), 30), cw = Math.min(40, BW / P);
+  bx.fillStyle = "#000"; bx.fillRect(0, 0, BW, 30);
+  for (let q = 0; q < P; q++) { const c = gam(mix(q)); bx.fillStyle = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; bx.fillRect(q * cw + 1, 2, cw - 2, 26); }
+  if (i !== effCur) {
+    effCur = i; $("#efffr").textContent = `frame ${i + 1} of ${n}`;
+    document.querySelectorAll("#effframes .efr.now").forEach(x => x.classList.remove("now"));
+    $(`#effframes .efr[data-f="${i}"]`)?.classList.add("now");
+  }
+}
+
+// ---- try it on the lights (streamed from this page while the window is open) ----
+let effTry = null;
+function stopTry() {
+  if (!effTry) return;
+  clearTimeout(effTry.timer); effTry = null;
+  $("#efftry").textContent = "▶ Try on lights"; $("#efftry").classList.remove("on");
+  devSegs = Math.max(devSegs, MAXSEG); dirty = true; sentSnap = null; renderSendState();
+}
+function tryStep() {
+  if (!effTry || !eff.frames.length) return stopTry();
+  const n = eff.frames.length, i = effTry.i % n, f = eff.frames[i];
+  if (!effTry.busy) {           // the ESP32 is slow: skip a frame rather than queue them up
+    effTry.busy = true;
+    api("/json/state", { on: true, tt: eff.smooth ? Math.round(eff.time * 10) : 0, seg: effSegs(eff, f, effTry.i === 0 ? MAXSEG : effMaxRuns(eff)) })
+      .catch(e => { status("Couldn't send: " + e.message, true); stopTry(); })
+      .finally(() => { if (effTry) effTry.busy = false; });
+  }
+  effT = eff.frames.slice(0, i).reduce((a, x) => a + x.hold, 0) + 0.001;     // keep the preview in step
+  effTry.i++; effTry.timer = setTimeout(tryStep, f.hold * 1000);
+}
+$("#efftry").onclick = () => {
+  if (effTry) return stopTry();
+  effTry = { i: 0, busy: false }; $("#efftry").textContent = "■ Stop"; $("#efftry").classList.add("on");
+  status("Playing your effect on the lights from this page. Save it to have it run on its own"); tryStep();
+};
+
+// ---- save: one preset per frame, plus the playlist that plays them ----
+async function saveEff(asNew) {
+  const name = eff.name.trim(); if (!name) { $("#effname").focus(); return status("Give the effect a name first", true); }
+  stopTry();
+  const own = asNew ? null : store.effects.find(e => e.pl === eff.pl), reuse = own ? [own.pl, ...own.frames] : [], taken = new Set();
+  const nextId = () => {
+    while (reuse.length) { const id = reuse.shift(); if (!taken.has(id)) { taken.add(id); return id; } }
+    for (let i = 1; i <= 250; i++) if (!taken.has(i) && (!presets[i] || !Object.keys(presets[i]).length)) { taken.add(i); return i; }
+    return null;
+  };
+  const pl = nextId(), ids = eff.frames.map(() => nextId());
+  if (!pl || ids.includes(null)) return status("Not enough free preset slots on the controller", true);
+  const extra = own ? [own.pl, ...own.frames].filter(id => !taken.has(id)) : [];
+  const clear = effMaxRuns(eff), pad = String(ids.length).length;
+  const btns = [$("#effsave"), $("#effsavenew")]; btns.forEach(b => b.disabled = true);
+  try {
+    const body = i => ({ psave: ids[i], n: `${name} · ${String(i + 1).padStart(pad, "0")}`, o: true, on: true, seg: effSegs(eff, eff.frames[i], i === 0 ? MAXSEG : clear) });
+    for (let i = 0; i < ids.length; i++) { status(`Saving ${name}: frame ${i + 1} of ${ids.length}…`); await api("/json/state", body(i)); await sleep(120); }
+    const playlist = { ps: ids, dur: eff.frames.map(f => Math.max(1, Math.round(f.hold * 10))),
+      transition: eff.frames.map(() => eff.smooth ? Math.round(eff.time * 10) : 0), repeat: 0, end: 0 };
+    await api("/json/state", { psave: pl, n: name, o: true, on: true, playlist });
+    for (const id of extra) await api("/json/state", { pdel: id });
+    // WLED writes presets in the background; check they all landed and resend any that didn't
+    await sleep(600); await loadPresets();
+    const missing = ids.map((id, i) => [id, i]).filter(([id]) => !presets[id] || !presets[id].seg);
+    for (const [, i] of missing) { await api("/json/state", body(i)); await sleep(250); }
+    if (!presets[pl] || !presets[pl].playlist) await api("/json/state", { psave: pl, n: name, o: true, on: true, playlist });
+    const def = structuredClone({ ...eff, pl: undefined, name: undefined });
+    eff.pl = pl;
+    updateStore(st => { st.effects = st.effects.filter(e => e.pl !== pl); st.effects.push({ name, pl, frames: ids, def }); });
+    await refreshPresetsSoon();
+    status(`Saved ${name} (${ids.length} frames). It's in the Effects tab; Play starts it on the lights`);
+    renderEffInfo();
+  } catch (e) { status("Couldn't save the effect: " + e.message, true); }
+  finally { renderEffInfo(); }
+}
+$("#effsave").onclick = () => saveEff(false);
+$("#effsavenew").onclick = () => saveEff(true);
+
+// ---- Effects tab ----
+function renderEffects() {
+  const el = $("#efflist"); if (!el) return;
+  const list = (store.effects || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+  el.innerHTML = list.map(e => {
+    const d = e.def || {}, mo = MOTIONS.find(m => m[0] === d.motion), gone = Object.keys(presets).length && !presets[e.pl];
+    return `<div class="row" data-pl="${e.pl}">
+      <span class="dcols">${(d.colors || []).map(c => `<i style="background:${c === "off" ? "#000" : c}"></i>`).join("")}</span>
+      <span class="nm" data-act="edit" title="Open it in the effect builder">${esc(e.name)}</span>
+      <span class="meta">${gone ? `<span class="warn">missing on the controller</span>` : `${mo ? esc(mo[1]) + " · " : ""}${e.frames.length} frames`}</span>
+      <button class="mini" data-act="play" title="Start it on the lights">Play</button>
+      <button class="mini" data-act="edit" title="Open it in the effect builder">Edit</button>
+      <button class="mini danger" data-act="del" title="Delete this effect and its frames from the controller">×</button></div>`;
+  }).join("") || `<p class="muted">No custom effects yet. Press + New effect to make one.</p>`;
+}
+$("#efflist").addEventListener("click", async e => {
+  const a = e.target.dataset.act, row = e.target.closest(".row"); if (!a || !row) return;
+  const ent = store.effects.find(x => x.pl === +row.dataset.pl); if (!ent) return;
+  try {
+    if (a === "play") { await api("/json/state", { ps: ent.pl }); dirty = true; sentSnap = null; renderSendState(); status("Playing " + ent.name + " on the lights"); }
+    if (a === "edit") openEff(ent);
+    if (a === "del") {
+      if (!confirm(`Delete effect “${ent.name}” and its ${ent.frames.length} frames from the controller?`)) return;
+      status("Deleting " + ent.name + "…");
+      for (const id of [ent.pl, ...ent.frames]) await api("/json/state", { pdel: id });
+      updateStore(st => { st.effects = st.effects.filter(x => x.pl !== ent.pl); });
+      if (eff.pl === ent.pl) eff.pl = 0;
+      await refreshPresetsSoon(); status("Deleted " + ent.name);
+    }
+  } catch (err) { status(err.message, true); }
+});
+
 // ---------- scenes & playlists (WLED presets) ----------
 const isPl = p => p && p.playlist;
-const sceneIds = () => Object.keys(presets).map(Number).filter(i => i > 0 && presets[i] && presets[i].n && !isPl(presets[i])).sort((x, y) => presets[x].n.localeCompare(presets[y].n));
-const plIds = () => Object.keys(presets).map(Number).filter(i => i > 0 && isPl(presets[i])).sort((x, y) => (presets[x].n || "").localeCompare(presets[y].n || ""));
+const sceneIds = () => { const own = effOwned(); return Object.keys(presets).map(Number).filter(i => i > 0 && !own.has(i) && presets[i] && presets[i].n && !isPl(presets[i])).sort((x, y) => presets[x].n.localeCompare(presets[y].n)); };
+const plIds = () => { const own = effOwned(); return Object.keys(presets).map(Number).filter(i => i > 0 && !own.has(i) && isPl(presets[i])).sort((x, y) => (presets[x].n || "").localeCompare(presets[y].n || "")); };
 function freeId() { for (let i = 1; i <= 250; i++) if (!presets[i] || !Object.keys(presets[i]).length) return i; return null; }
 async function loadPresets() { try { presets = await api("/presets.json"); } catch { presets = {}; } renderScenes(); renderPlaylists(); renderPlRows(); }
 // Palette colors for the preview (WLED serves them in pages; 9 on this build).
