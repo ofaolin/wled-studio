@@ -1,8 +1,13 @@
 #!/bin/sh
-# Fail fast with a clear message instead of a Caddy config error.
-if [ -z "${WLED_HOST:-}" ]; then
-	echo "wled-studio: set WLED_HOST to your WLED controller's address (e.g. -e WLED_HOST=192.168.1.50)" >&2
+# WLED Studio container entrypoint.
+#   PORT       port inside the container (default 80)
+#   DATA_DIR   where controllers, schedules, layouts and settings are kept (default /data, a volume)
+#   WLED_HOST  optional (v1 compatibility): adds a controller named "WLED" on first start
+#   HA_URL, HA_TOKEN  optional: Home Assistant settings on first start
+#   TZ         time zone for schedules, e.g. America/New_York
+set -e
+if [ ! -w "${DATA_DIR:-/data}" ]; then
+	echo "wled-studio: ${DATA_DIR:-/data} is not writable by uid $(id -u); fix the volume's owner (e.g. chown 1000:1000)" >&2
 	exit 1
 fi
-echo "wled-studio: proxying to WLED at ${WLED_HOST}, studio on :${PORT:-80}/studio/"
-exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+exec node /app/server/index.js "$@"

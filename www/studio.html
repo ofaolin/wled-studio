@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="WLED Studio">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0c0e13">
+<title>Studio · WLED Studio</title>
+<link rel="preload" href="fonts/silkscreen-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/studio.css">
+</head>
+<body class="studio-page">
+<main id="main" class="studio">
+<section class="studio-bar" aria-label="Controller">
+  <div class="sb-title">
+    <span class="px-label">Studio</span>
+    <h1 id="ctlname">&nbsp;</h1>
+    <span id="status" role="status" title="What the page is doing, and any errors">Connecting…</span>
+  </div>
+  <div class="sb-controls">
+    <span id="pwrchip" class="chip chip-warn" hidden title="The controller's power limiter is dimming the lights to stay under its current budget. Bright, white-heavy builds look dimmer on the real lights than on these strips."><svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M9 1h3v1H9zM8 2h3v1H8zM7 3h3v1H7zM6 4h3v1H6zM5 5h3v1H5zM4 6h9v1H4zM3 7h9v1H3zM8 8h3v1H8zM7 9h3v1H7zM6 10h3v1H6zM5 11h3v1H5zM4 12h2v1H4zM3 13h1v1H3z"/></svg><span class="lg">Power-limited</span><span class="sh">Limited</span></span>
+    <button id="power" class="sb-power" aria-pressed="false" title="Turn the lights on or off">Power</button>
+    <span class="hgroup sb-bri" title="Overall brightness of the lights (applies right away)"><label for="bri"><svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M7 0h2v2H7zM2 2h2v2H2zM12 2h2v2h-2zM6 4h4v1H6zM5 5h6v1H5zM4 6h8v4H4zM0 7h2v2H0zM14 7h2v2h-2zM5 10h6v1H5zM6 11h4v1H6zM2 12h2v2H2zM12 12h2v2h-2zM7 14h2v2H7z"/></svg><span class="sr-only">Brightness</span></label><input id="bri" type="range" min="1" max="255" class="slider"></span>
+    <span class="hgroup sb-fade" title="How long the lights take to fade from one look to the next, in seconds"><label for="tt">Fade</label><input id="tt" type="number" min="0" max="25" step="0.1"><span class="dim">s</span></span>
+    <a id="wledui" class="btn btn-sm btn-subtle" href="/" target="_blank" rel="noopener" title="Open WLED's own control page in a new tab"><span class="lg">WLED UI</span><span class="sh">WLED</span><svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M9 1h6v2H9zM11 3h4v1h-4zM10 4h5v1h-5zM13 5h2v2h-2zM9 5h3v1H9zM8 6h3v1H8zM7 7h3v1H7zM6 8h3v1H6zM6 9h2v1H6zM1 3h6v2H1zM1 5h2v8H1zM1 13h12v2H1zM11 9h2v4h-2z"/></svg></a>
+  </div>
+</section>
+
+<div id="startup-error" class="startup-error" hidden role="alert">
+  <div class="empty">
+    <div class="empty-art" aria-hidden="true"><svg width="64" height="64" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M7 1h2v7H7zM3 2h1v1H3zM12 2h1v1h-1zM2 3h2v1H2zM12 3h2v1h-2zM1 4h2v2H1zM13 4h2v2h-2zM1 6h2v4H1zM13 6h2v4h-2zM2 10h2v1H2zM12 10h2v1h-2zM2 11h3v1H2zM11 11h3v1h-3zM3 12h10v1H3zM5 13h6v1H5z"/></svg></div>
+    <div class="empty-title" data-title>Can't reach the controller</div>
+    <p class="empty-text" data-msg></p>
+    <div class="empty-actions">
+      <button id="startup-power" class="btn btn-primary" data-power hidden>Turn on</button>
+      <button id="startup-retry" class="btn">Try again</button>
+      <a class="btn btn-ghost" href="index.html">Back to dashboard</a>
+    </div>
+  </div>
+</div>
+
+<div id="stage" class="card">
+  <div class="vhead" title="A live copy of what the lights are doing right now"><span class="dot" id="livedot"></span>On the lights now <span class="note" id="livenote">connecting…</span>
+    <span class="grow"></span><button id="livetake" class="mini" hidden title="WLED sends its live view to one device at a time. Show it here instead">Watch here</button><button id="livepause" class="mini" title="Freeze this strip so only your build moves (the lights keep running)">Pause</button></div>
+  <canvas id="cvLive" title="What the lights are showing right now"></canvas>
+  <!-- embedded layout view ("Your build" on the drawn shape); filled by www/js/layout/ via window.studioBuild -->
+  <div id="studio-layout" class="studio-layout" data-layout-view hidden></div>
+  <div class="vhead" style="margin-top:10px" title="Your draft. It only reaches the lights when you press Send to lights">Your build <span class="note">Drag across a layer's row to move it; click the bar to pick a layer.</span>
+    <span class="grow"></span><span id="prevnote" class="note" hidden></span><button id="prevstop" class="mini on" hidden title="Stop the preview and show your build again">■ Stop preview</button><label class="note inl" title="Play your build's effects here in the browser. It's an approximation: the real lights may move a little differently"><input type="checkbox" id="anim"> <span class="lg">Animate effects (approximate)</span><span class="sh">Animate</span></label></div>
+  <canvas id="cvBuild" title="Top bar: your build. Rows below: one per layer. Drag across a row to set which LEDs that layer covers; click the top bar to select the layer that owns an LED"></canvas>
+  <div class="sendbar">
+    <button id="gocart" class="primary" title="Review your draft build and send it to the lights"><span id="gocartlbl">Review &amp; send</span></button>
+    <span class="grow"></span>
+    <button id="undo" title="Undo your last change to the build (⌘Z)">Undo</button>
+    <button id="grab" title="Throw away your build and start from whatever the lights are showing now"><span class="lg">Copy lights into build</span><span class="sh">Copy lights</span></button>
+  </div>
+</div>
+
+<div class="studio-grid">
+  <section class="card">
+    <h2 title="Each layer is one WLED segment: a set of LEDs with its own effect and colors">1 · Layers <span class="grow"></span><span id="lcount" class="muted" title="Layers used, out of the most this controller allows"></span></h2>
+    <div id="layers"></div>
+    <div class="btns">
+      <button id="openpat" class="primary" title="Draw a repeating color pattern (e.g. red-green-white) and turn it into layers"><span class="lg">Build a pattern…</span><span class="sh">Pattern…</span></button>
+      <button id="openeff" title="Make your own animated effect (e.g. a color growing out from the center of each block), saved on the controller"><span class="lg">Custom effect…</span><span class="sh">Effect…</span></button>
+      <button id="add" title="Add one layer covering the whole strip">+ Layer</button>
+      <button id="chkall" title="Check every layer, so editor changes apply to all of them">Check all</button>
+      <button id="chknone" title="Uncheck all layers, so the editor only changes the selected one">Uncheck</button>
+    </div>
+    <p class="muted">Later layers paint over earlier ones. Check several layers to change them all at once.</p>
+  </section>
+
+  <section class="card" id="editor"></section>
+
+  <div class="saved">
+    <section class="card">
+      <div class="libtabs">
+        <button data-lib="draft" class="on" title="Your draft build: what will go to the lights when you press Send"><span class="lg">Draft build</span><span class="sh">Draft</span><span id="draftdot" class="dot2" hidden></span></button>
+        <button data-lib="scenes" title="Scenes: saved copies of a build, stored on the controller as WLED presets (they also show up in WLED's UI and Home Assistant)">Scenes</button>
+        <button data-lib="playlists" title="Playlists: scenes shown one after another on a timer, stored on the controller">Playlists</button>
+        <button data-lib="effects" title="Your custom effects: animations you built frame by frame, stored on the controller">Effects</button>
+
+      </div>
+      <div data-libpane="draft">
+        <div id="draftsum" class="draftsum"></div>
+        <canvas id="cvDraft" title="Your draft build (still colors)"></canvas>
+        <div id="draftlist" class="list draftlist"></div>
+        <div class="checkout">
+          <button id="send" class="primary big" title="Show your draft build on the real lights">Send to lights</button>
+          <span id="sendstate" title="Whether the lights are showing your build">Your build matches the lights</span>
+          <div class="inl" style="width:100%;justify-content:space-between">
+            <label class="inl" title="Skip the Send button: every edit goes to the lights as you make it"><input type="checkbox" id="auto"> Send every change automatically</label>
+            <button id="draftsave" class="mini" title="Save this build as a scene on the controller">Save as scene…</button>
+          </div>
+        </div>
+      </div>
+      <div data-libpane="scenes" hidden>
+      <div class="inl"><input id="scname" type="text" placeholder="Scene name" class="grow" title="Name for a new scene">
+        <select id="scfolder" title="Folder to save the new scene in"></select>
+        <button id="scsave" class="primary" title="Save your build as a new scene (this also sends it to the lights)"><span class="lg">Save build as scene</span><span class="sh">Save</span></button></div>
+      <p class="muted">A scene is a saved copy of your build. Saving it also sends it to the lights.</p>
+      <div class="btns" style="margin-top:0"><button id="scnewf" class="mini" title="Make a folder to group scenes">+ Folder</button></div>
+      <div id="scenes" class="list"></div>
+      </div>
+      <div data-libpane="playlists" hidden>
+      <div class="inl"><input id="plname" type="text" placeholder="Playlist name" class="grow" title="Name for this playlist">
+        <select id="plfolder" title="Folder to save the playlist in"></select></div>
+      <div class="pl-head" style="margin-top:8px"><span>Scene</span><span title="How long to show the scene, in seconds">Hold (s)</span><span title="How long to fade into the scene, in seconds">Fade (s)</span><span></span></div>
+      <div id="plrows"></div>
+      <div class="btns"><button id="pladd" class="mini" title="Add another scene to the playlist">+ Step</button></div>
+      <div class="inl" style="margin-top:8px">
+        <label title="How many times to play through the list; 0 loops forever">Repeat <input id="plrep" type="number" min="0" value="0" style="width:52px"></label><span class="muted">(0 = forever)</span>
+        <label title="Play the steps in a random order"><input id="plshuf" type="checkbox"> Shuffle</label>
+      </div>
+      <div class="f" title="What to show once the playlist finishes (only when Repeat isn't 0)"><label>Then</label><select id="plend"></select></div>
+      <div class="btns">
+        <button id="plplay" title="Start this playlist on the lights without saving it">Play now</button>
+        <button id="plsave" class="primary" title="Save this as a new playlist on the controller">Save as new</button>
+        <button id="plover" hidden title="Replace the playlist you're editing with these steps">Save over</button>
+        <button id="plclear" class="mini" title="Start a new, empty playlist">Clear</button>
+      </div>
+      <hr>
+      <div class="btns" style="margin-top:0"><button id="plnewf" class="mini" title="Make a folder to group playlists">+ Folder</button></div>
+      <div id="playlists" class="list"></div>
+      </div>
+      <div data-libpane="effects" hidden>
+        <div class="btns" style="margin-top:0"><button id="effnew" class="primary" title="Start a new custom effect">+ New effect</button></div>
+        <p class="muted">Custom effects are flip-books: each frame is saved on the controller, and a playlist plays them in a loop, so they keep running with this page closed (and show up as playlists in WLED's UI and Home Assistant).</p>
+        <div id="efflist" class="list efflist"></div>
+      </div>
+    </section>
+  </div>
+</div>
+</main>
+
+<dialog id="patdlg">
+  <aside class="rail" id="paints">
+    <div id="paintlist" class="railgrp" title="Your colors: tap one to paint with it, tap it again to change it"></div>
+    <div class="rail-sep"></div>
+    <div class="rail-label" title="Your favorite colors, shared with every device">Favs</div>
+    <div id="patfavs" class="railgrp" title="Tap a favorite to add it to your colors"></div>
+    <div class="rail-sep"></div>
+    <button id="savemyset" class="railbtn" title="Save these colors as one of your own sets (shown under ★ My sets)">Save<br>set</button>
+  </aside>
+  <div class="patscroll">
+  <div class="dlghead"><h2>Build a pattern</h2><span class="grow"></span><button id="closepat" class="mini" title="Close without changing your build (Esc)" autofocus>✕</button></div>
+  <div class="dlgbody">
+    <div class="muted">Draw one repeat of your pattern: pick a color, then click or drag across the boxes. It repeats along the whole strip.</div>
+    <h3>Color sets <span class="muted">pick a group, then a set (it redraws the boxes with Quick fill below)</span></h3>
+    <div class="twocol">
+      <div class="colL" id="setgroups" title="Groups of color sets"></div>
+      <div class="colR" id="setlist"></div>
+    </div>
+
+
+    <div class="repeatwrap" id="repeatwrap"><div class="repeatmain">
+    <h3 id="repeathead" title="Draw the pattern once here; it's repeated along the whole strip">Repeat Pattern <span class="muted" id="unitinfo"></span></h3>
+    <div class="inl">
+      <button id="lenminus" class="mini" title="Make the repeat one LED shorter">−</button><input id="len" type="number" min="1" max="64" title="How many LEDs one repeat of the pattern covers"><button id="lenplus" class="mini" title="Make the repeat one LED longer (the new box starts off)">+</button><label for="len">LEDs long</label>
+    </div>
+    <div class="cells-wrap"><div class="cells" id="cells"></div></div>
+    <canvas id="tile" title="How the pattern repeats along the strip"></canvas>
+    <div class="qfill" title="Redraw the boxes: every color in order, this many LEDs each, with this many off between colors. The boxes update as you change the numbers">
+      <div class="qhead">Quick fill <button id="qfill" class="mini" title="Redraw the boxes with these numbers">Fill</button></div>
+      <div class="stepper"><span class="sl1">Each color</span>
+        <button data-step="qw" data-d="-1" title="One LED fewer per color">−</button><input id="qw" type="number" min="1" max="32" value="1" title="LEDs per color"><button data-step="qw" data-d="1" title="One LED more per color">+</button><span class="sl2">LEDs</span></div>
+      <div class="stepper"><span class="sl1">Then off</span>
+        <button data-step="qg" data-d="-1" title="One fewer dark LED between colors">−</button><input id="qg" type="number" min="0" max="32" value="0" title="Dark LEDs between colors"><button data-step="qg" data-d="1" title="One more dark LED between colors">+</button><span class="sl2">LEDs</span></div>
+    </div>
+
+    <h3>Look</h3>
+    <div class="f" title="The effect every color in the pattern runs (you can change each layer afterwards)"><label>Effect</label><div class="inl"><button id="peffbtn" class="fxbtn" title="Choose the effect">Solid ▾</button><span id="pefftag" class="cnote"></span></div></div>
+    <div class="f" title="Where the pattern goes on the strip"><label>Where</label><select id="pover"><option value="all">The whole strip</option><option value="focus">Only the selected layer's LEDs</option></select></div>
+    <div class="f" title="Whether the pattern replaces your build or goes on top of it"><label>Result</label><select id="pmode"><option value="replace">Replace my build</option><option value="add">Add on top of my build</option></select></div>
+    </div></div>
+    <div class="btns">
+      <button id="puse" class="primary" title="Turn this pattern into layers in your build (nothing is sent to the lights yet)">Put pattern in my build</button>
+      <button id="pload" title="Read the checked layers (or all layers) back into these boxes so you can redraw them">Edit current layers here</button>
+    </div>
+    <p class="muted" id="pmsg"></p>
+
+    <hr>
+    <h3>Or: split into zones</h3>
+    <div class="muted">One solid block per color, side by side (uses your palette colors).</div>
+    <div class="btns">
+      <label class="inl" title="LEDs left dark between zones">gap between <input id="zgap" type="number" min="0" value="0" style="width:52px"> LEDs</label>
+      <button id="zones" title="Make one layer per color, each covering its own stretch of the strip">Split into zones</button>
+    </div>
+  </div>
+  </div>
+</dialog>
+
+<dialog id="effdlg" class="dlg">
+  <div class="dlghead"><h2 id="efftitle">Custom effect</h2><span class="grow"></span>
+    <button id="effclose" class="mini" title="Close (Esc). Your work stays here until you start a new effect" autofocus>✕</button>
+    <div class="effprev">
+      <canvas id="cvEff" title="Preview on the whole strip"></canvas>
+      <canvas id="cvEffBlock" title="One block, close up"></canvas>
+      <div class="inl"><button id="effplay" class="mini" title="Pause or play the preview">⏸ Pause</button><span id="efffr" class="muted"></span>
+        <span class="grow"></span><span id="effinfo" class="muted"></span></div>
+    </div>
+  </div>
+  <div class="dlgbody">
+    <h3 title="How the colors change">1 · Motion</h3>
+    <div class="motions" id="effmotions"></div>
+
+    <h3 title="The colors it cycles through, in order">2 · Colors <span class="muted">in the order they take turns</span></h3>
+    <div class="effcols" id="effcols"></div>
+    <div class="inl" style="margin-top:6px"><button id="effsetbtn" title="Choose from all the color sets (the same ones as in Build a pattern)">🎨 Color sets…</button></div>
+
+    <h3>3 · Size &amp; timing</h3>
+    <div class="qfill effnums">
+      <div class="stepper" title="How many LEDs each repeating block has. The effect plays in every block along the strip"><span class="sl1">Block</span><button data-es="block" data-d="-1">−</button><input id="e-block" type="number" min="1" max="64"><button data-es="block" data-d="1">+</button><span class="sl2">LEDs</span></div>
+      <div class="stepper" title="Dark LEDs between blocks"><span class="sl1">Gap</span><button data-es="gap" data-d="-1">−</button><input id="e-gap" type="number" min="0" max="32"><button data-es="gap" data-d="1">+</button><span class="sl2">dark</span></div>
+      <div class="stepper" title="How many LEDs change color with each step. More = fewer frames and a faster, chunkier motion"><span class="sl1">Each step</span><button data-es="step" data-d="-1">−</button><input id="e-step" type="number" min="1" max="32"><button data-es="step" data-d="1">+</button><span class="sl2">LEDs</span></div>
+      <div class="stepper" title="Seconds per step (how fast it moves)"><span class="sl1">Step time</span><button data-es="time" data-d="-0.1">−</button><input id="e-time" type="number" min="0.1" max="10" step="0.1"><button data-es="time" data-d="0.1">+</button><span class="sl2">s</span></div>
+      <div class="stepper" title="Extra seconds to rest once a color has filled the block"><span class="sl1">Pause on full</span><button data-es="pause" data-d="-0.5">−</button><input id="e-pause" type="number" min="0" max="60" step="0.5"><button data-es="pause" data-d="0.5">+</button><span class="sl2">s</span></div>
+    </div>
+    <label class="inl" style="margin-top:8px" title="Fade from one step into the next instead of switching instantly"><input type="checkbox" id="effsmooth"> Smooth (fade between steps)</label>
+
+    <h3 title="Every step of the animation. Tap or drag across boxes to repaint them with the selected color">4 · Frames <span class="muted" id="effcount"></span></h3>
+    <p class="muted" style="margin:0 0 6px">Fine-tune any frame: pick a color above (or the eraser), then tap or drag across a frame's boxes. Times are seconds.</p>
+    <div id="effframes"></div>
+    <div class="btns">
+      <button id="effaddfr" class="mini" title="Add a copy of the last frame at the end">+ Frame</button>
+      <button id="effregen" class="mini" title="Throw away hand edits and redraw the frames from the motion settings">Redraw from motion</button>
+    </div>
+    <div id="effmsg" class="effmsg"></div>
+
+    <div class="efffoot">
+      <div class="inl">
+        <input id="effname" type="text" placeholder="Effect name" class="grow" title="Name for this effect (also the playlist's name in WLED)">
+        <button id="efftry" title="Play it on the real lights from this page (stops when you close this window)">▶ Try on lights</button>
+        <button id="effsave" class="primary" title="Save it on the controller so it can run on its own">Save effect</button>
+        <button id="effsavenew" hidden title="Save as a separate new effect, leaving the original as it was">Save as new</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="setdlg" class="dlg">
+  <div class="dlghead"><h2>Color sets</h2><span class="grow"></span>
+    <button id="esetsave" class="mini" title="Save the effect's current colors as one of your own sets (shown under ★ My sets)">Save current as my set…</button>
+    <button id="esetclose" class="mini" title="Close without changing colors (Esc)" autofocus>✕</button></div>
+  <div class="dlgbody">
+    <p class="muted" style="margin:0 0 8px">Pick a set to use its colors for the effect, in the order shown.</p>
+    <div class="twocol">
+      <div class="colL" id="esetgroups" title="Groups of color sets"></div>
+      <div class="colR" id="esetlist"></div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="laydlg" class="dlg">
+  <div class="dlghead"><h2 id="laytitle">Edit layer</h2><span class="grow"></span><button id="laydone" class="primary mini" title="Close (Esc). Changes are already in your build" autofocus>Done</button></div>
+  <div class="dlgbody" id="laybody"></div>
+</dialog>
+
+<dialog id="fxdlg" class="dlg">
+  <div class="dlghead"><h2 id="fxdlgtitle">Choose an effect</h2>
+    <input id="fxsearch" type="text" placeholder="Search all effects…" title="Type to search every effect by name" style="flex:1;max-width:260px">
+    <span class="grow"></span>
+    <label class="inl fxanimlbl" title="Play the effect in the preview strip (an approximation of the real lights)"><input type="checkbox" id="fxanim"> Animate</label>
+    <button id="fxdone" class="primary mini" title="Close (Esc)" autofocus>Done</button>
+    <canvas id="cvFxPrev" title="Your build with this effect (approximate preview)"></canvas></div>
+  <div class="dlgbody">
+    <div class="twocol">
+      <div class="colL" id="fxcats" title="Effect groups"></div>
+      <div class="colR"><div class="fxgrid" id="fxlist"></div></div>
+    </div>
+    <div class="inl" style="margin-top:8px">
+      <label title="Hide effects whose colors are fixed and can't follow your color choices"><input type="checkbox" id="fxhidefixed"> Hide effects with built-in colors</label>
+      <span class="muted">· 🎨 normally brings its own colors (the studio switches it to yours) · 🔒 built-in colors, can't use yours · ⊘ no preview here</span>
+    </div>
+    <p class="muted" style="margin:6px 0 0">Click an effect to try it in the preview above (tick Animate to see it move); the window stays open so you can compare. ☆ marks a favorite.</p>
+  </div>
+</dialog>
+
+<script src="effects.js"></script>
+<script src="js/studio/core.js"></script>
+<script src="js/studio/build.js"></script>
+<script src="js/studio/editor.js"></script>
+<script src="js/studio/pattern.js"></script>
+<script src="js/studio/custom-effects.js"></script>
+<script src="js/studio/library.js"></script>
+<script src="js/studio/main.js"></script>
+<script type="module">
+  // shared header (nav, controller switcher, server status) and toasts for errors
+  import { mountShell } from "./js/shell.js";
+  import { toast } from "./js/ui.js";
+  const q = new URLSearchParams(location.search), direct = q.has("host");
+  window.studioToast = (msg, o) => toast(msg, o);
+  mountShell({ page: "studio", title: "Studio", pageHead: false, server: !direct, controllerSwitcher: direct ? false : { current: q.get("c") } });
+</script>
+</body>
+</html>

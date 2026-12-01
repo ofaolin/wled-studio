@@ -1,0 +1,48 @@
+# Local test setup: the studio built from source, three virtual WLED
+# controllers and a mock Home Assistant whose outlets power two of them.
+#   docker compose -f docker-compose.dev.yml up --build
+#   open http://localhost:8080/
+# (Without Docker: npm run dev)
+services:
+  studio:
+    build: .
+    ports:
+      - "8080:80"
+    environment:
+      TZ: ${TZ:-America/New_York}
+      HA_URL: http://ha:9200
+      HA_TOKEN: test
+      LOG_LEVEL: debug
+    volumes:
+      - studio-dev-data:/data
+    # seed the three virtual controllers (outlets assigned) on first start
+    entrypoint: ["sh", "-c", "node /app/server/dev.js --seed-only --emu-host emu --ha-url http://ha:9200 && exec node /app/server/index.js"]
+    depends_on: [emu, ha]
+
+  emu:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app:ro
+    command: >
+      node emu/wled-emu.js --host 0.0.0.0
+      --port 9101 --name Roofline --leds 300
+      --port 9102 --name Tree --leds 200
+      --port 9103 --name Porch --leds 60
+    ports:
+      - "9101-9103:9101-9103"
+
+  ha:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app:ro
+    command: >
+      node emu/ha-mock.js --port 9200 --token test
+      --link switch.roofline_outlet=http://emu:9101
+      --link switch.tree_outlet=http://emu:9102
+    ports:
+      - "9200:9200"
+
+volumes:
+  studio-dev-data:

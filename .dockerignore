@@ -1,5 +1,14 @@
 .git
 .github
+.dev-data
+data
+node_modules
 tools
+engine
+emu
+test
+docs
 *.md
-docker-compose.yml
+docker-compose*.yml
+server/test
+.DS_Store

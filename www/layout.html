@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0c0e13">
+<title>Layouts · WLED Studio</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/layout.css">
+</head>
+<body class="lp-page">
+
+<main id="main" class="lp" data-mode="design" data-tool="select">
+  <!-- top bar: layout picker, save state, modes, view tools -->
+  <div class="lp-top" role="toolbar" aria-label="Layout">
+    <div class="lp-pick">
+      <label class="sr-only" for="layoutSel">Layout</label>
+      <select id="layoutSel" class="select lp-layout-sel"></select>
+      <button id="layoutMenuBtn" class="icon-btn ghost" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Layout actions" data-tip="Layout actions" data-tip-pos="bottom"></button>
+      <div id="layoutMenu" class="menu lp-menu" role="menu" hidden>
+        <button class="menu-item" role="menuitem" data-act="new" type="button">New layout…</button>
+        <button class="menu-item" role="menuitem" data-act="rename" type="button">Rename…</button>
+        <button class="menu-item" role="menuitem" data-act="duplicate" type="button">Duplicate</button>
+        <button class="menu-item" role="menuitem" data-act="export" type="button">Download JSON</button>
+        <div class="menu-sep"></div>
+        <button class="menu-item lp-danger" role="menuitem" data-act="delete" type="button">Delete layout…</button>
+      </div>
+      <span id="saveState" class="lp-save" data-state="idle" role="status" aria-live="polite"><i></i><span>—</span></span>
+    </div>
+    <div class="segmented lp-modes" role="radiogroup" aria-label="View mode" id="modeSeg">
+      <button type="button" role="radio" data-mode="design" aria-checked="true">Design</button>
+      <button type="button" role="radio" data-mode="live" aria-checked="false">Live</button>
+      <button type="button" role="radio" data-mode="preview" aria-checked="false">Preview</button>
+    </div>
+    <div class="lp-viewtools">
+      <button id="undoBtn" class="icon-btn ghost" type="button" aria-label="Undo" data-tip="Undo (Ctrl+Z)" data-tip-pos="bottom" disabled></button>
+      <button id="redoBtn" class="icon-btn ghost" type="button" aria-label="Redo" data-tip="Redo (Shift+Ctrl+Z)" data-tip-pos="bottom" disabled></button>
+      <span class="lp-vsep" aria-hidden="true"></span>
+      <button id="zoomOut" class="icon-btn ghost lp-hide-sm" type="button" aria-label="Zoom out" data-tip="Zoom out (−)" data-tip-pos="bottom"></button>
+      <button id="zoomPct" class="btn btn-ghost btn-sm lp-zoom tnum lp-hide-sm" type="button" aria-label="Fit to screen" data-tip="Fit (F)" data-tip-pos="bottom">100%</button>
+      <button id="zoomIn" class="icon-btn ghost lp-hide-sm" type="button" aria-label="Zoom in" data-tip="Zoom in (+)" data-tip-pos="bottom"></button>
+      <button id="fitBtn" class="icon-btn ghost lp-show-sm" type="button" aria-label="Fit to screen"></button>
+      <button id="labelsBtn" class="icon-btn ghost" type="button" aria-pressed="false" aria-label="LED numbers" data-tip="LED numbers (N)" data-tip-pos="bottom"></button>
+      <button id="gridBtn" class="icon-btn ghost" type="button" aria-pressed="false" aria-label="Grid and snapping" data-tip="Grid + snap (Shift+G)" data-tip-pos="bottom"></button>
+      <button id="helpBtn" class="icon-btn ghost" type="button" aria-label="Keyboard shortcuts" data-tip="Shortcuts (?)" data-tip-pos="bottom"></button>
+    </div>
+  </div>
+
+  <div class="lp-body">
+    <div class="lp-tools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical" id="tools"></div>
+
+    <div class="lp-stage" id="stage" tabindex="-1">
+      <div class="lp-canvas" id="canvasWrap"></div>
+      <div class="lp-banner" id="banner" hidden></div>
+      <div class="lp-modebar" id="modebar" hidden></div>
+      <div class="lp-hint" id="hint" aria-live="polite"></div>
+      <div class="lp-float" id="drawBar" hidden>
+        <button class="btn btn-sm btn-subtle" type="button" data-draw="undo">Undo point</button>
+        <button class="btn btn-sm btn-subtle" type="button" data-draw="close">Close shape</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-draw="cancel">Cancel</button>
+        <button class="btn btn-sm btn-primary" type="button" data-draw="done">Done</button>
+      </div>
+      <div class="lp-empty" id="empty" hidden></div>
+    </div>
+
+    <aside class="lp-panel" id="panel" aria-label="Properties" data-open="false">
+      <button class="lp-sheet-handle" id="sheetHandle" type="button" aria-label="Show properties" aria-expanded="false"><i></i></button>
+      <div class="tabs lp-tabs" role="tablist" aria-label="Panels">
+        <button class="tab" role="tab" type="button" id="tab-runs" aria-controls="pane-runs" aria-selected="true">Runs</button>
+        <button class="tab" role="tab" type="button" id="tab-sections" aria-controls="pane-sections" aria-selected="false">Sections <span class="count" id="secCount" hidden></span></button>
+        <button class="tab" role="tab" type="button" id="tab-layout" aria-controls="pane-layout" aria-selected="false">Layout</button>
+      </div>
+      <div class="lp-panes">
+        <section class="lp-pane" role="tabpanel" id="pane-runs" aria-labelledby="tab-runs">
+          <div class="lp-runlist" id="runList"></div>
+          <div id="runProps" class="lp-props"></div>
+        </section>
+        <section class="lp-pane" role="tabpanel" id="pane-sections" aria-labelledby="tab-sections" hidden>
+          <div id="sectionsPane"></div>
+        </section>
+        <section class="lp-pane" role="tabpanel" id="pane-layout" aria-labelledby="tab-layout" hidden>
+          <div id="layoutPane"></div>
+        </section>
+      </div>
+    </aside>
+  </div>
+</main>
+
+<input type="file" id="photoInput" accept="image/*" hidden>
+
+<dialog class="dialog wide" id="newDlg" aria-labelledby="newDlgTitle">
+  <div class="dialog-head"><h2 id="newDlgTitle">New layout</h2><button class="icon-btn icon-btn-sm ghost" type="button" data-close aria-label="Close" id="newDlgX"></button></div>
+  <div class="dialog-body">
+    <div class="form-grid lp-new-grid">
+      <div class="field"><label class="field-label" for="newName">Name</label><input id="newName" class="input" type="text" maxlength="80" placeholder="Front of the house" autocomplete="off"></div>
+      <div class="field"><label class="field-label" for="newCtrl">Controller</label><select id="newCtrl" class="select"></select></div>
+    </div>
+    <p class="px-label lp-tpl-label">Start from</p>
+    <div class="lp-templates" id="newTemplates" role="radiogroup" aria-label="Template"></div>
+  </div>
+  <div class="dialog-foot"><button class="btn btn-subtle" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" id="newCreate">Create layout</button></div>
+</dialog>
+
+<dialog class="dialog" id="helpDlg" aria-labelledby="helpTitle">
+  <div class="dialog-head"><h2 id="helpTitle">Shortcuts</h2><button class="icon-btn icon-btn-sm ghost" type="button" data-close aria-label="Close" id="helpX"></button></div>
+  <div class="dialog-body" id="helpBody"></div>
+</dialog>
+
+<dialog class="dialog" id="applyDlg" aria-labelledby="applyTitle">
+  <div class="dialog-head"><h2 id="applyTitle">Apply sections</h2></div>
+  <div class="dialog-body" id="applyBody"></div>
+  <div class="dialog-foot"><button class="btn btn-subtle" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" id="applyGo">Apply to controller</button></div>
+</dialog>
+
+<script type="module" src="js/layout/editor.js"></script>
+</body>
+</html>

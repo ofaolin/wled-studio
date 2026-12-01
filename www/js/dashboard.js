@@ -1,0 +1,301 @@
+// Dashboard: a card per controller (status, outlet, power, brightness, live
+// strip, quick presets), all on/off, what's coming up next.
+import { mountShell, setPageActions } from "./shell.js";
+import { api, wled } from "./api.js";
+import { subscribe } from "./sse.js";
+import { icon, esc, h, toast, fmt, withBusy, debounce, sliderFill, rafThrottle } from "./ui.js";
+import { LiveLink, drawStrip } from "./live.js";
+import { presetList, cachedPresets } from "./presets.js";
+import { triggerText, actionText, actionIcon, triggerIcon } from "./schedule-util.js";
+import { openControllerDialog } from "./controller-dialog.js";
+
+const main = mountShell({ page: "dashboard", title: "Dashboard", subtitle: "Every controller in the house, at a glance." });
+
+const allOn = h("button", { class: "btn btn-subtle", type: "button" }); allOn.innerHTML = `${icon("power")}<span>All on</span>`;
+const allOff = h("button", { class: "btn btn-subtle", type: "button" }); allOff.innerHTML = `${icon("moon")}<span>All off</span>`;
+const addBtn = h("button", { class: "btn btn-primary", type: "button" }); addBtn.innerHTML = `${icon("plus")}<span>Add controller</span>`;
+setPageActions([allOn, allOff, addBtn]);
+
+main.insertAdjacentHTML("beforeend", `
+  <div class="dash">
+    <section class="dash-main" aria-labelledby="ctl-h">
+      <h2 id="ctl-h" class="sr-only">Controllers</h2>
+      <div class="card-grid" id="cards" aria-busy="true"></div>
+    </section>
+    <aside class="dash-side" aria-label="Schedules and activity">
+      <section class="card side-card">
+        <div class="card-head"><span class="px-label">Coming up</span><span class="spacer"></span><a class="btn btn-xs btn-ghost" href="schedules.html">All schedules ${icon("chevron-right")}</a></div>
+        <div class="card-body" id="upcoming"><div class="sk-line" style="width:70%"></div><div class="sk-line" style="width:50%;margin-top:10px"></div><div class="sk-line" style="width:60%;margin-top:10px"></div></div>
+      </section>
+      <section class="card side-card">
+        <div class="card-head"><span class="px-label">Recent activity</span></div>
+        <div class="card-body" id="activity"><div class="sk-line" style="width:80%"></div><div class="sk-line" style="width:55%;margin-top:10px"></div></div>
+      </section>
+    </aside>
+  </div>`);
+
+const cardsEl = main.querySelector("#cards");
+let controllers = [], statuses = {}, schedules = [], loaded = false;
+const cards = new Map();          // id → card api
+
+/* ---------------------------------------------------------- data */
+async function loadAll() {
+  try {
+    const [c, s] = await Promise.all([api.controllers.list(), api.status().catch(() => ({}))]);
+    controllers = c.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    statuses = s || {};
+    loaded = true;
+    renderCards();
+  } catch (e) {
+    cardsEl.setAttribute("aria-busy", "false");
+    cardsEl.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="empty-art">${icon("wifi-off", { size: 64 })}</div>
+      <div class="empty-title">Can't reach the studio server</div><p class="empty-text">${esc(e.message)}</p>
+      <div class="empty-actions"><button class="btn" type="button" data-retry>${icon("refresh")}<span>Try again</span></button></div></div>`;
+    cardsEl.querySelector("[data-retry]").onclick = e2 => withBusy(e2.currentTarget, loadAll());
+  }
+  loadSide();
+}
+async function loadSide() {
+  const up = main.querySelector("#upcoming"), act = main.querySelector("#activity");
+  try {
+    const [{ schedules: sc }, { next }] = await Promise.all([api.schedules.list(), api.schedules.upcoming(7)]);
+    schedules = sc;
+    const items = next.slice(0, 6).map(n => ({ ...n, s: sc.find(x => x.id === n.scheduleId) })).filter(x => x.s);
+    up.innerHTML = items.length ? `<ol class="timeline">${items.map(({ at, s }) => `
+        <li><span class="tl-time"><b>${esc(fmt.time(at))}</b><span>${esc(fmt.day(at))}</span></span>
+          <span class="tl-ic">${icon(actionIcon(s.action))}</span>
+          <span class="tl-main"><span class="truncate tl-name">${esc(s.name)}</span>
+            <span class="tl-sub">${esc(actionText(s.action, ps => nameFor(s.controllers[0], ps)))} · ${s.controllers.map(id => dotFor(id)).join("")}</span></span></li>`).join("")}</ol>`
+      : `<div class="empty compact"><div class="empty-text">Nothing scheduled this week.</div><a class="btn btn-sm" href="schedules.html#new">${icon("plus")}<span>New schedule</span></a></div>`;
+  } catch (e) { up.innerHTML = `<p class="small bad">Couldn't load schedules: ${esc(e.message)}</p>`; }
+  try {
+    const { entries } = await api.log(6);
+    act.innerHTML = entries.length ? `<ul class="activity">${entries.map(en => `<li><span class="status-dot" data-state="${en.ok ? "online" : "error"}"></span>
+        <span class="grow"><span class="act-msg">${esc(en.msg)}</span><span class="act-at">${esc(fmt.relTime(en.at))}</span></span></li>`).join("")}</ul>`
+      : `<p class="small dim">No activity yet.</p>`;
+  } catch (e) { act.innerHTML = `<p class="small bad">Couldn't load activity: ${esc(e.message)}</p>`; }
+}
+const nameFor = (cid, ps) => cachedPresets(cid)?.list?.find(p => p.id === ps)?.name;
+const dotFor = id => { const c = controllers.find(x => x.id === id); return c ? `<span class="mini-dot" style="background:${esc(c.color)}" title="${esc(c.name)}"></span>` : ""; };
+
+/* --------------------------------------------------------- cards */
+function renderCards() {
+  cardsEl.setAttribute("aria-busy", "false");
+  allOn.disabled = allOff.disabled = !controllers.length;
+  if (!controllers.length) {
+    for (const c of cards.values()) c.destroy(); cards.clear();
+    cardsEl.innerHTML = `<div class="empty dash-empty" style="grid-column:1/-1">
+      <div class="empty-art">${icon("controller", { size: 64 })}</div>
+      <div class="empty-title">Add your first WLED controller</div>
+      <p class="empty-text">The studio can find controllers on your network, or you can type an address. Add as many as you like: roofline, tree, windows…</p>
+      <div class="empty-actions"><button class="btn btn-primary" type="button" data-add>${icon("search")}<span>Find controllers</span></button>
+        <a class="btn btn-ghost" href="settings.html#controllers">${icon("settings")}<span>Settings</span></a></div></div>`;
+    cardsEl.querySelector("[data-add]").onclick = () => openControllerDialog({ onSaved: () => loadAll() });
+    return;
+  }
+  cardsEl.querySelectorAll(".empty, .is-skeleton").forEach(x => x.remove());
+  const ids = new Set(controllers.map(c => c.id));
+  for (const [id, c] of cards) if (!ids.has(id)) { c.destroy(); cards.delete(id); }
+  controllers.forEach((c, i) => {
+    let card = cards.get(c.id);
+    if (!card) { card = makeCard(c); cards.set(c.id, card); }
+    card.setController(c);
+    card.setStatus(statuses[c.id]);
+    if (cardsEl.children[i] !== card.el) cardsEl.insertBefore(card.el, cardsEl.children[i] || null);
+  });
+}
+if (!loaded) cardsEl.innerHTML = [0, 1, 2].map(() => `<div class="card ctl-card is-skeleton" aria-hidden="true">
+  <div class="ctl-head"><div class="sk-line lg" style="width:45%"></div><div class="sk-block" style="width:52px;height:30px;border-radius:999px"></div></div>
+  <div class="sk-block" style="height:12px;margin:14px 16px 0"></div><div class="card-body stack"><div class="sk-line" style="width:60%"></div><div class="sk-line" style="width:90%"></div></div></div>`).join("");
+
+const visible = new IntersectionObserver(es => { for (const e of es) e.target._card?.setVisible(e.isIntersecting); }, { rootMargin: "80px" });
+
+function makeCard(ctl) {
+  let c = ctl, st = null, pending = null, liveMode = "idle", frame = null, presets = cachedPresets(ctl.id)?.list || null, isVisible = false, presetsLoaded = false;
+  const el = h("article", { class: "card ctl-card", "data-id": ctl.id, "aria-labelledby": "cn-" + ctl.id });
+  el._card = null;
+  el.innerHTML = `
+    <div class="ctl-head">
+      <div class="ctl-ident">
+        <h3 class="ctl-name truncate" id="cn-${esc(ctl.id)}"></h3>
+        <div class="ctl-sub"><span class="status-dot"></span><span class="ctl-state"></span></div>
+      </div>
+      <label class="ctl-power"><span class="sr-only">Power</span><input type="checkbox" class="switch switch-lg switch-good" role="switch"></label>
+    </div>
+    <div class="ctl-strip">
+      <canvas class="led-strip" aria-hidden="true"></canvas>
+      <div class="ctl-strip-note" hidden></div>
+    </div>
+    <div class="ctl-body">
+      <div class="ctl-chips"></div>
+      <div class="ctl-bri">
+        <span class="dim" aria-hidden="true">${icon("sun")}</span>
+        <input type="range" class="slider" min="1" max="255" value="128" aria-label="Brightness">
+        <output class="tnum small dim">—</output>
+      </div>
+      <div class="ctl-presets" aria-label="Quick presets"></div>
+    </div>
+    <div class="card-foot">
+      <a class="btn btn-sm btn-primary" data-studio>${icon("palette")}<span>Open studio</span></a>
+      <a class="btn btn-sm btn-ghost" data-wled target="_blank" rel="noopener">${icon("external")}<span>WLED UI</span></a>
+      <span class="spacer"></span>
+      <button class="icon-btn icon-btn-sm ghost" type="button" data-edit aria-label="Edit controller">${icon("edit")}</button>
+    </div>`;
+  const q = s => el.querySelector(s);
+  const sw = q(".switch"), bri = q(".slider"), out = q("output"), cv = q("canvas"), note = q(".ctl-strip-note");
+  const paint = rafThrottle(() => drawStrip(cv, frame));
+  const link = new LiveLink(wled(ctl.id).wsUrl(), {
+    onFrame: f => { frame = f; paint(); },
+    onState: s => { if (!pending) { st = { ...(st || {}), state: { ...(st?.state || {}), on: s.on, bri: s.bri, ps: s.ps, pl: s.pl } }; render(); } },
+    onMode: m => { liveMode = m; renderNote(); },
+  });
+
+  function setVisible(v) { isVisible = v; syncLive(); if (v) maybeLoadPresets(); }
+  function online() { return !!st?.online; }
+  function syncLive() {
+    const want = isVisible && !document.hidden && online() && st?.state?.on !== false;
+    if (want) link.start(); else link.stop();
+    if (!want) { frame = null; paint(); }
+    renderNote();
+  }
+  function renderNote() {
+    const msg = !st ? "" : !online() ? "" : st.state?.on === false ? "Lights are off" :
+      liveMode === "elsewhere" ? "Live view is open on another device" : liveMode === "error" ? "Live view unavailable" :
+      liveMode === "connecting" && !frame ? "Connecting…" : "";
+    note.hidden = !msg;
+    note.innerHTML = msg ? `<span>${esc(msg)}</span>${liveMode === "elsewhere" ? `<button class="btn btn-xs btn-subtle" type="button" data-take>Watch here</button>` : ""}` : "";
+    note.querySelector("[data-take]")?.addEventListener("click", () => link.take());
+  }
+  async function maybeLoadPresets() {
+    if (presetsLoaded || !online()) return;
+    presetsLoaded = true;
+    try { presets = await presetList(ctl.id, { maxAgeMs: 60000 }); renderPresets(); renderChips(); }
+    catch { presetsLoaded = false; }
+  }
+  function renderPresets() {
+    const box = q(".ctl-presets");
+    if (!online() || !presets) { box.innerHTML = online() ? `<span class="sk-line" style="width:60%"></span>` : ""; return; }
+    // quick-load presets first (WLED's own "ql" labels), then playlists, then scenes
+    const list = presets.slice().sort((a, b) => (!!b.ql - !!a.ql) || (b.playlist - a.playlist)).slice(0, 6);
+    const cur = st?.state?.pl > 0 ? st.state.pl : st?.state?.ps;
+    box.innerHTML = list.map(p => `<button type="button" class="chip" data-ps="${p.id}" aria-pressed="${p.id === cur}" title="${esc(p.playlist ? "Playlist: " : "Scene: ")}${esc(p.name)}">${p.playlist ? icon("list") : ""}<span>${esc(p.name)}</span></button>`).join("")
+      + (presets.length > 6 ? `<a class="chip" href="studio.html?c=${encodeURIComponent(ctl.id)}" title="All scenes and playlists in the studio">+${presets.length - 6}</a>` : "")
+      || `<span class="small dim">No scenes yet: build one in the studio.</span>`;
+  }
+  function renderChips() {
+    const box = q(".ctl-chips"), s = st, chips = [];
+    if (c.outlet) {
+      const os = s?.outlet?.state || "unknown";
+      chips.push(`<span class="chip ${os === "on" ? "chip-good" : os === "unavailable" ? "chip-bad" : ""}" title="Smart outlet ${esc(c.outlet.entity_id)}">${icon("plug")}<span>Outlet ${esc(os)}</span></span>`);
+    }
+    if (s?.online && s.state?.on) {
+      const id = s.state.pl > 0 ? s.state.pl : s.state.ps;
+      const name = id > 0 ? (presets?.find(p => p.id === id)?.name || `Preset ${id}`) : null;
+      if (name) chips.push(`<span class="chip chip-accent" title="Playing now">${icon(s.state.pl > 0 ? "list" : "play")}<span>${esc(name)}</span></span>`);
+      else chips.push(`<span class="chip" title="Showing a look that isn't saved as a preset">${icon("sparkle")}<span>Custom look</span></span>`);
+    }
+    box.innerHTML = chips.join("");
+    box.hidden = !chips.length;
+  }
+  function render() {
+    const s = st, power = pending?.power || s?.power || "unknown", on = pending ? pending.on : !!(s?.online && s.state?.on);
+    el.style.setProperty("--ctl", c.color || "#6aa8ff");
+    q(".ctl-name").textContent = c.name;
+    const [state, label] = !s ? ["unknown", "Checking…"]
+      : power === "booting" ? ["booting", pending ? "Turning on…" : "Booting…"]
+      : power === "shutting-down" ? ["booting", "Turning off…"]
+      : pending ? ["booting", pending.on ? "Turning on…" : "Turning off…"]
+      : s.online ? (s.state?.on ? ["online", "On"] : ["off", "Off"])
+      : c.outlet && s.outlet?.state === "off" ? ["off", "Powered off"]
+      : ["offline", "Offline"];
+    q(".status-dot").dataset.state = state;
+    const extra = s?.online ? [s.info?.leds?.count && `${s.info.leds.count} LEDs`, s.latencyMs != null && `${s.latencyMs} ms`].filter(Boolean).join(" · ")
+      : state === "offline" ? (s?.lastSeen ? `last seen ${fmt.relTime(s.lastSeen)}` : (s?.error || "")) : "";
+    q(".ctl-state").innerHTML = `<b>${esc(label)}</b>${extra ? `<span class="dim"> · ${esc(extra)}</span>` : ""}`;
+    el.classList.toggle("is-offline", state === "offline");
+    el.classList.toggle("is-off", !on);
+    // power switch: works when online, or offline-with-outlet (it powers the outlet first)
+    const canPower = !!s && (s.online || !!c.outlet) && !pending && power !== "booting" && power !== "shutting-down";
+    sw.checked = on || power === "booting";
+    sw.disabled = !canPower;
+    sw.toggleAttribute("aria-busy", !!pending || power === "booting" || power === "shutting-down");
+    sw.setAttribute("aria-label", `Power ${c.name}`);
+    sw.title = !s ? "" : !s.online && !c.outlet ? `${c.name} isn't answering` : on ? "Turn off" : "Turn on";
+    // brightness
+    const b = s?.state?.bri;
+    if (b != null && document.activeElement !== bri) { bri.value = b; sliderFill(bri); }
+    out.textContent = b != null ? fmt.pct(+bri.value) : "—";
+    bri.disabled = !(s?.online && on);
+    q("[data-studio]").href = "studio.html?c=" + encodeURIComponent(c.id);
+    q("[data-wled]").href = "http://" + c.host + "/";
+    q(".ctl-bri").hidden = !s?.online;
+    renderChips(); renderPresets(); renderNote();
+  }
+  // power, optimistic
+  sw.addEventListener("change", async () => {
+    const on = sw.checked;
+    pending = { on, power: on && c.outlet && !st?.online ? "booting" : null }; render();
+    try {
+      const s = await api.controllers.power(c.id, on);
+      pending = null; if (s && s.id) st = s; else if (st?.state) st.state.on = on;
+      render(); syncLive(); if (on) maybeLoadPresets();
+    } catch (e) {
+      pending = null; render();
+      toast(`${c.name}: ${e.message}`, { kind: "error", action: { label: "Retry", onClick: () => { sw.checked = on; sw.dispatchEvent(new Event("change")); } } });
+    }
+  });
+  const sendBri = debounce(async v => {
+    try { await wled(c.id).setState({ bri: v }); }
+    catch (e) { toast(`${c.name}: couldn't set brightness (${e.message})`, { kind: "error" }); }
+  }, 120);
+  bri.addEventListener("input", () => { sliderFill(bri); out.textContent = fmt.pct(+bri.value); if (st?.state) st.state.bri = +bri.value; sendBri(+bri.value); });
+  q(".ctl-presets").addEventListener("click", async e => {
+    const b = e.target.closest("[data-ps]"); if (!b) return;
+    const ps = +b.dataset.ps;
+    q(".ctl-presets").querySelectorAll("[data-ps]").forEach(x => x.setAttribute("aria-pressed", x === b));
+    try {
+      await withBusy(b, wled(c.id).setState({ ps, on: true }));
+      if (st?.state) { const p = presets?.find(x => x.id === ps); st.state.on = true; st.state.ps = ps; st.state.pl = p?.playlist ? ps : -1; }
+      render();
+    } catch (err) { toast(`${c.name}: ${err.message}`, { kind: "error" }); render(); }
+  });
+  q("[data-edit]").onclick = () => openControllerDialog({ controller: c, onSaved: () => loadAll() });
+
+  const api_ = {
+    el,
+    setController(x) { c = x; render(); },
+    setStatus(s) { if (!s) return; st = s; if (pending && s.power !== "booting" && s.power !== "shutting-down" && s.online && !!s.state?.on === pending.on) pending = null; render(); syncLive(); if (isVisible) maybeLoadPresets(); },
+    setVisible, syncLive,
+    destroy() { link.stop(); visible.unobserve(el); el.remove(); },
+  };
+  el._card = api_;
+  visible.observe(el);
+  render();
+  return api_;
+}
+
+/* ---------------------------------------------------- all on/off */
+async function powerAll(on, btn) {
+  await withBusy(btn, async () => {
+    const res = await Promise.allSettled(controllers.map(c => api.controllers.power(c.id, on)));
+    const bad = res.map((r, i) => r.status === "rejected" ? controllers[i].name : null).filter(Boolean);
+    res.forEach((r, i) => { if (r.status === "fulfilled" && r.value?.id) { statuses[r.value.id] = r.value; cards.get(r.value.id)?.setStatus(r.value); } });
+    if (bad.length) toast(`Couldn't turn ${on ? "on" : "off"}: ${bad.join(", ")}`, { kind: "error" });
+    else toast(on ? "All controllers on" : "All controllers off", { kind: "success" });
+  });
+}
+allOn.onclick = () => powerAll(true, allOn);
+allOff.onclick = () => powerAll(false, allOff);
+addBtn.onclick = () => openControllerDialog({ onSaved: () => loadAll() });
+
+/* ---------------------------------------------------- live updates */
+subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); });
+subscribe("controllers", d => { controllers = (Array.isArray(d) ? d : d?.controllers || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); if (loaded) renderCards(); });
+subscribe("schedules", () => loadSide());
+subscribe("log", () => loadSide());
+let hellos = 0;   // the first hello is this page's own connect; later ones are reconnects: catch up
+subscribe("hello", () => { if (hellos++ && loaded) loadAll(); });
+document.addEventListener("visibilitychange", () => { for (const c of cards.values()) c.syncLive(); });
+setInterval(() => { if (!document.hidden) loadSide(); }, 60000);
+
+loadAll();

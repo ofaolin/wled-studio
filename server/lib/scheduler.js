@@ -1,0 +1,227 @@
+// Server-side schedules.
+//
+// Times are local (process TZ). Every tick looks for occurrences in
+// (lastTick, now], and never further back than `graceMs` (so after a restart
+// missed runs older than 2 minutes are skipped). Each schedule remembers the
+// occurrence it last ran (`lastSlot`, persisted *before* running), so an
+// occurrence never runs twice, across restarts too.
+//
+// DST: occurrences are built from local calendar fields with `new Date(y, m,
+// d, hh, mm)`, so a day has at most one occurrence. A time skipped by the
+// spring-forward gap runs at the shifted time (02:30 → 03:30); a time that
+// happens twice in the autumn runs once, the first time.
+import { HttpError } from "./http-util.js";
+import { sunEvent } from "./sun.js";
+
+const DAY = 86400000;
+const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+const MD_RE = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+const md = d => String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+
+export function inSeason(season, day) {
+  if (!season) return true;
+  const x = md(day);
+  return season.from <= season.to ? x >= season.from && x <= season.to : x >= season.from || x <= season.to;
+}
+
+// The occurrence of `trigger` on the local calendar day of `day` (a Date at
+// local noon), or null.
+export function occurrenceOn(schedule, day, location) {
+  const tr = schedule.trigger;
+  const days = Array.isArray(tr.days) && tr.days.length ? tr.days : ALL_DAYS;
+  if (!days.includes(day.getDay())) return null;
+  if (!inSeason(schedule.season, day)) return null;
+  if (tr.type === "time") {
+    const [hh, mm] = tr.time.split(":").map(Number);
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hh, mm, 0, 0);
+  }
+  if (tr.type === "sun") {
+    if (!location) return null;
+    const t = sunEvent(tr.event, day, location.lat, location.lon);
+    if (!t) return null;
+    const ms = t.getTime() + (tr.offsetMin || 0) * 60000;
+    return new Date(Math.floor(ms / 60000) * 60000);   // whole minutes
+  }
+  return null;
+}
+
+// Occurrences in (fromMs, toMs], ascending.
+export function occurrencesBetween(schedule, fromMs, toMs, location) {
+  const out = [];
+  const a = new Date(fromMs), b = new Date(toMs);
+  // A sun offset can move an occurrence up to 12 h off its day: look one day
+  // either side.
+  let day = new Date(a.getFullYear(), a.getMonth(), a.getDate() - 1, 12);
+  const end = new Date(b.getFullYear(), b.getMonth(), b.getDate() + 1, 12);
+  for (let i = 0; day <= end && i < 4000; i++) {
+    const t = occurrenceOn(schedule, day, location);
+    if (t && t.getTime() > fromMs && t.getTime() <= toMs) out.push(t);
+    day = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 12);
+  }
+  return out.sort((x, y) => x - y);
+}
+
+// ---------- validation ----------
+
+const bad = msg => { throw new HttpError(400, msg); };
+const isInt = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
+
+export function validateSchedule(input, { controllerIds, partialOf } = {}) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) bad("schedule must be an object");
+  const src = partialOf ? { ...partialOf, ...input } : input;
+  const s = {};
+  s.name = typeof src.name === "string" ? src.name.trim().slice(0, 100) : "";
+  if (!s.name) bad("name is required");
+  s.enabled = src.enabled === undefined ? true : !!src.enabled;
+
+  if (!Array.isArray(src.controllers) || !src.controllers.length) bad("pick at least one controller");
+  if (src.controllers.length > 100) bad("too many controllers");
+  s.controllers = [...new Set(src.controllers)];
+  for (const id of s.controllers) {
+    if (typeof id !== "string") bad("controllers must be ids");
+    if (controllerIds && !controllerIds.has(id)) bad("unknown controller: " + id);
+  }
+
+  const tr = src.trigger;
+  if (!tr || typeof tr !== "object") bad("trigger is required");
+  let days;
+  if (tr.days === undefined || tr.days === null) days = ALL_DAYS.slice();
+  else {
+    if (!Array.isArray(tr.days) || !tr.days.length || !tr.days.every(d => isInt(d, 0, 6))) bad("trigger.days must list weekdays 0-6 (0 = Sunday)");
+    days = [...new Set(tr.days)].sort();
+  }
+  if (tr.type === "time") {
+    const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(tr.time || ""));
+    if (!m) bad("trigger.time must be HH:MM");
+    s.trigger = { type: "time", time: m[1].padStart(2, "0") + ":" + m[2], days };
+  } else if (tr.type === "sun") {
+    if (tr.event !== "sunrise" && tr.event !== "sunset") bad('trigger.event must be "sunrise" or "sunset"');
+    const off = tr.offsetMin === undefined ? 0 : tr.offsetMin;
+    if (!isInt(off, -720, 720)) bad("trigger.offsetMin must be a whole number of minutes between -720 and 720");
+    s.trigger = { type: "sun", event: tr.event, offsetMin: off, days };
+  } else bad('trigger.type must be "time" or "sun"');
+
+  if (src.season === undefined || src.season === null) s.season = null;
+  else {
+    const se = src.season;
+    if (typeof se !== "object" || !MD_RE.test(se.from) || !MD_RE.test(se.to)) bad("season must be { from: \"MM-DD\", to: \"MM-DD\" }");
+    s.season = { from: se.from, to: se.to };
+  }
+
+  const a = src.action;
+  if (!a || typeof a !== "object") bad("action is required");
+  if (a.type === "power") {
+    if (typeof a.on !== "boolean") bad("action.on must be true or false");
+    s.action = { type: "power", on: a.on };
+  } else if (a.type === "preset") {
+    if (!isInt(a.ps, 1, 250)) bad("action.ps must be a preset id 1-250");
+    s.action = { type: "preset", ps: a.ps };
+  } else if (a.type === "state") {
+    if (!a.state || typeof a.state !== "object" || Array.isArray(a.state)) bad("action.state must be a WLED state object");
+    if (JSON.stringify(a.state).length > 32768) bad("action.state is too large");
+    s.action = { type: "state", state: a.state };
+  } else if (a.type === "brightness") {
+    if (!isInt(a.bri, 0, 255)) bad("action.bri must be 0-255");
+    s.action = { type: "brightness", bri: a.bri };
+  } else bad('action.type must be "power", "preset", "state" or "brightness"');
+  return s;
+}
+
+// ---------- the scheduler ----------
+
+export class Scheduler {
+  // store: JsonFile with { schedules: [] }
+  // execute(schedule) → { ok, detail }   (does the work, never throws)
+  // getLocation() → { lat, lon } | null
+  constructor({ store, execute, getLocation, onRun, log, clock = Date, tickMs = 15000, graceMs = 120000 }) {
+    this.store = store;
+    this.execute = execute;
+    this.getLocation = getLocation;
+    this.onRun = onRun || (() => {});
+    this.log = log;
+    this.clock = clock;
+    this.tickMs = tickMs;
+    this.graceMs = graceMs;
+    this.lastTick = clock.now() - graceMs;
+    this.running = new Map();    // schedule id → promise
+    this.timer = null;
+    this.warnedNoLocation = false;
+  }
+
+  start() {
+    if (this.timer) return;
+    this.lastTick = Math.max(this.lastTick, this.clock.now() - this.graceMs);
+    this.timer = setInterval(() => this.tick().catch(e => this.log?.error("scheduler tick failed:", e)), this.tickMs);
+    this.timer.unref?.();
+    setImmediate(() => this.tick().catch(e => this.log?.error("scheduler tick failed:", e)));
+  }
+
+  stop() { clearInterval(this.timer); this.timer = null; }
+
+  // Waits for runs in progress.
+  async idle() { await Promise.allSettled([...this.running.values()]); }
+
+  // One tick. Returns the runs it started (promises), for tests.
+  async tick() {
+    const now = this.clock.now();
+    const from = Math.max(this.lastTick, now - this.graceMs);
+    this.lastTick = now;
+    const loc = this.getLocation();
+    const started = [];
+    for (const s of this.store.get().schedules) {
+      if (!s.enabled || this.running.has(s.id)) continue;
+      if (s.trigger?.type === "sun" && !loc) {
+        if (!this.warnedNoLocation) { this.warnedNoLocation = true; this.log?.warn("sun schedules need a location (Settings)"); }
+        continue;
+      }
+      let occ;
+      try { occ = occurrencesBetween(s, from, now, loc); } catch (e) { this.log?.error(`schedule ${s.id}:`, e); continue; }
+      const lastSlot = s.lastSlot ? Date.parse(s.lastSlot) : -Infinity;
+      occ = occ.filter(t => t.getTime() > lastSlot);
+      if (!occ.length) continue;
+      const slot = occ[occ.length - 1];
+      started.push(this.#run(s.id, slot));
+    }
+    return Promise.all(started);
+  }
+
+  // Runs a schedule now (manual). Returns { ok, detail }.
+  runNow(id) {
+    if (this.running.has(id)) throw new HttpError(409, "this schedule is already running");
+    if (!this.store.get().schedules.some(s => s.id === id)) throw new HttpError(404, "no such schedule");
+    return this.#run(id, null);
+  }
+
+  #run(id, slot) {
+    const p = (async () => {
+      if (slot) {
+        // Persist the slot first: a crash or restart mid-run never re-runs it.
+        await this.store.update(d => { const s = d.schedules.find(x => x.id === id); if (s) s.lastSlot = slot.toISOString(); });
+      }
+      const s = this.store.get().schedules.find(x => x.id === id);
+      if (!s) return { ok: false, detail: "schedule removed" };
+      let result;
+      try { result = await this.execute(s, { manual: !slot }); }
+      catch (e) { result = { ok: false, detail: e.message || String(e) }; }
+      const lastRun = { at: new Date(this.clock.now()).toISOString(), ok: !!result.ok, detail: String(result.detail || "").slice(0, 500) };
+      await this.store.update(d => { const x = d.schedules.find(y => y.id === id); if (x) x.lastRun = lastRun; })
+        .catch(e => this.log?.error("could not save schedule result:", e));
+      this.onRun(s, lastRun, { manual: !slot });
+      return result;
+    })().finally(() => this.running.delete(id));
+    this.running.set(id, p);
+    return p;
+  }
+
+  upcoming(days = 7, limit = 500) {
+    const now = this.clock.now();
+    const loc = this.getLocation();
+    const out = [];
+    for (const s of this.store.get().schedules) {
+      if (!s.enabled) continue;
+      for (const t of occurrencesBetween(s, now, now + days * DAY, loc)) out.push({ scheduleId: s.id, at: t.toISOString() });
+    }
+    return out.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).slice(0, limit);
+  }
+}

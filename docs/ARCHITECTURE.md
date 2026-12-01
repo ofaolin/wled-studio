@@ -1,0 +1,335 @@
+# WLED Studio — v2 architecture (branch `studio-pro`)
+
+This is the contract every part of v2 builds against. If you change an interface
+described here, update this file in the same change.
+
+## Goals
+
+1. **Multiple controllers** — one studio for every WLED controller in the house.
+2. **Scheduling** — runs on the server, so it works with every browser closed.
+3. **Home Assistant** — each controller can have a smart outlet (switch/light
+   entity) that the studio turns on before using the controller and off after.
+4. **Professional look**, keeping the subtle pixel-art theme (dark, crisp
+   pixel icons, small pixel accents — not a retro game UI).
+5. **Real animation previews** — WLED's own effect code compiled to
+   WebAssembly, so previews match the lights. The same engine powers
+   **virtual controllers** ("dummy ESP32s") for development and tests.
+6. **Layout designer** — draw the physical shape of the lights (roofline,
+   tree, window, matrix, anything), place bulbs along it, map them to
+   controllers/LED indexes, split them into named sections, and watch live or
+   previewed animation on the drawing.
+7. **Reliable and responsive** — ESP32s are fragile; phones are the main client.
+
+## Repository layout
+
+```
+server/            Node ≥20 backend, ZERO npm dependencies (node: built-ins only)
+  index.js         entry: static files, /api, /c/:id proxy, scheduler, SSE
+  lib/*.js         modules (store, proxy, ws-proxy, scheduler, sun, ha, ...)
+  test/*.test.js   node:test tests (run: npm test = node --test server/test/*.test.js)
+engine/            WLED effect engine → WebAssembly
+  src/             shim headers + glue (C++), build script, pinned WLED version
+  build.sh         builds with the emscripten/emsdk Docker image
+  dist/            built wled-engine.wasm + wled-engine.js (committed, so the
+                   app works without a toolchain)
+emu/               virtual WLED controllers + mock Home Assistant (dev/test only)
+  wled-emu.js      one process can host several virtual controllers
+  ha-mock.js       fake Home Assistant REST API with switches linked to emus
+www/               the web app, no build step, plain ES modules
+  index.html       dashboard (controllers overview)
+  studio.html      per-controller scene builder (the v1 app, restyled) ?c=<id>
+  layout.html      layout designer / viewer
+  schedules.html   schedules
+  settings.html    controllers, Home Assistant, location, about
+  css/             tokens.css, base.css, components.css (shared design system)
+  js/              shared modules (api.js, shell.js, sse.js, ui.js, ...)
+  js/layout/       layout designer modules
+  engine/          copy of engine/dist served to the browser + adapters
+  effects.js       v1 look-alike previews, kept as fallback if wasm fails
+test/e2e/          Playwright end-to-end tests against virtual controllers
+docker-compose.dev.yml   app + 3 virtual controllers + mock HA, for local testing
+```
+
+## Runtime
+
+One container, one process: `node server/index.js` (Caddy is removed).
+
+| Env | Default | |
+|---|---|---|
+| `PORT` | `8080` (container: `80`) | HTTP port |
+| `DATA_DIR` | `./data` (container: `/data`) | JSON storage, volume |
+| `WLED_HOST` | — | optional, v1 compatibility: seeds one controller named "WLED" on first start |
+| `HA_URL`, `HA_TOKEN` | — | optional, seed Home Assistant settings |
+| `TZ` | system | time zone for schedules |
+
+Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
+
+## Data model (server, `DATA_DIR/*.json`, written atomically: tmp + rename)
+
+```js
+// controllers.json
+{ controllers: [{
+  id: "c_k3j9",            // stable, url-safe, generated
+  name: "Roofline",
+  host: "192.168.1.50",    // host or host:port, http only
+  color: "#6aa8ff",        // accent used in lists/layouts
+  outlet: null | { entity_id: "switch.roof_outlet", offDelaySec: 5, bootWaitSec: 30 },
+  order: 0
+}]}
+
+// schedules.json
+{ schedules: [{
+  id, name, enabled: true,
+  controllers: ["c_k3j9", ...],
+  trigger: { type: "time", time: "17:30", days: [0..6] }          // 0 = Sunday
+         | { type: "sun", event: "sunset"|"sunrise", offsetMin: -15, days: [...] },
+  season: null | { from: "11-15", to: "01-10" },                    // MM-DD, may wrap the year
+  action: { type: "power", on: true|false }                          // outlet + WLED
+        | { type: "preset", ps: 3 }                                  // WLED preset/playlist id
+        | { type: "state", state: { /* WLED /json/state body */ } }
+        | { type: "brightness", bri: 0..255 },
+  lastRun: null | { at: ISO, ok: bool, detail: "..." },
+  lastSlot: ISO                // server-managed: last occurrence run (no double runs)
+}]}
+
+// settings.json   (the HA token is NEVER sent to the browser)
+{ location: { lat, lon } | null, ha: { url, token } | null }
+
+// layouts.json
+{ layouts: [ Layout ] }
+```
+
+### Layout
+
+A layout is a drawing of real lights. It can span several controllers.
+
+```js
+{
+  id, name, updatedAt,
+  canvas: { w: 1600, h: 900 },                  // logical units
+  background: null | { src: "data:image/jpeg;base64,...", x, y, w, h, opacity, locked },  // locked: true = not movable in the editor
+  runs: [{                                      // one physical string of bulbs
+    id, name,
+    controllerId: "c_k3j9",
+    start: 0,                                   // first LED index on the controller
+    count: 150,                                 // LEDs in this run
+    reverse: false,                             // LED `start` is at the path's end
+    shape: "path" | "matrix",
+    points: [[x, y], ...],                      // path: polyline vertices (shape "path")
+    closed: false,
+    matrix: null | { x, y, w, h, cols, rows, serpentine: true, origin: "tl"|"tr"|"bl"|"br", vertical: false },
+    bulbs: null | [[x, y], ...],                // explicit positions (overrides even spacing)
+    skip: [],                                   // run-relative LED indexes not drawn (e.g. hidden in a gutter); they keep their slot, other bulbs don't move
+    bulbSize: 10
+  }],
+  sections: [{                                  // virtual segments
+    id, name, color,
+    controllerId, ranges: [[start, stop], ...]  // LED index ranges, stop exclusive
+  }]
+}
+```
+
+LED positions: shape "path" spaces `count` bulbs evenly by arc length along
+`points` (unless `bulbs` is set); "matrix" fills the grid. Sections can become
+WLED segments ("Apply to controller"): each range becomes one segment.
+Open paths put the first and last bulb on the ends (count 1 → middle); closed
+paths start at the first vertex. `bulbs` are in path order, so `reverse`
+applies to them too. Pure helpers: `www/js/layout/model.js`; reusable renderer
+for other pages: `www/js/layout/view.js` (`new LayoutView(el)`, `setLayout`,
+`setFrame(controllerId, rgb, ledCount)`, `setMode("live"|"preview"|"off")`, `fit`,
+`destroy`); frame sources: `www/js/layout/sources.js` (`LiveSource`, `PreviewSource`).
+
+## Server HTTP API
+
+All JSON. Errors: `{ error: "human readable" }` with 4xx/5xx.
+
+```
+GET    /api/health                         → { ok, version, uptime }
+GET    /api/controllers                    → { controllers: [...] }
+POST   /api/controllers                    body {name, host, color?, outlet?} → controller
+PATCH  /api/controllers/:id                → controller
+DELETE /api/controllers/:id
+POST   /api/controllers/reorder            body { ids: [...] }
+GET    /api/controllers/:id                → controller
+GET    /api/controllers/:id/status         → Status (see below); ?refresh=1 polls first
+GET    /api/status                         → { [id]: Status }
+POST   /api/controllers/:id/power          body { on } → orchestrated power (outlet + WLED), returns Status
+POST   /api/probe                          body { host } → { ok, info? , error? }   (validate before adding)
+GET    /api/discover                       → { found: [{ host, name, mac }] }   (mDNS _wled._tcp, best effort, ~3 s)
+
+GET    /api/schedules | POST | PATCH /:id | DELETE /:id
+POST   /api/schedules/:id/run              → run now
+GET    /api/schedules/upcoming?days=7      → { next: [{ scheduleId, at }] }
+GET    /api/log?limit=100                  → { entries: [{ at, kind, controllerId?, scheduleId?, ok, msg }] }
+
+GET    /api/settings                       → { location, ha: { url, tokenSet: bool, ok?: bool } }
+PUT    /api/settings                       body { location?, ha?: { url, token? } }
+POST   /api/ha/test                        body {url?, token?} (default: saved) → { ok, version?, error? }
+GET    /api/ha/entities?domain=switch,light,input_boolean → { entities: [{ entity_id, name, state }] }
+
+GET    /api/layouts                        → { layouts: [{id, name, updatedAt, controllers:[ids]}] }
+GET    /api/layouts/:id | PUT /api/layouts/:id (full Layout) | POST /api/layouts | DELETE /api/layouts/:id
+
+GET    /api/events                         Server-Sent Events (see below)
+```
+
+Status:
+```js
+{ id, online: bool, lastSeen: ISO|null, latencyMs, error: null|"...",
+  info: null | { name, ver, leds: { count, maxseg }, ip, mac, arch },
+  state: null | { on, bri, ps, pl },          // last known
+  outlet: null | { entity_id, state: "on"|"off"|"unavailable" },
+  power: "on"|"off"|"booting"|"shutting-down"|"unknown" }
+```
+
+The server polls each controller's `/json/si` every 10 s (5 s for controllers
+with an open page, i.e. an open `/c/:id/ws` or a proxied request in the last 30 s) — through the same per-controller queue — and HA outlets
+every 30 s.
+
+SSE events (`event: <name>\ndata: <json>`): `status` (one Status),
+`controllers` (full list after any change), `schedules`, `layouts`
+(`{id}` changed), `log` (one entry), `hello` on connect, `ping` every 25 s.
+
+### Controller proxy
+
+`/c/:id/<anything>` → `http://<host>/<anything>` for the controller. This is
+what `studio.html` uses as its `BASE` (`/c/<id>`), so every v1 call (json API,
+`/presets.json`, `/upload`, `/wled-studio.json`, lock file) works unchanged.
+
+Rules (inherited from v1's Caddy config, ESP32s are fragile):
+- per controller, **one request at a time**; others queue (FIFO), max queue
+  60, queue wait limit 30 s → 503 `{error}`
+- no keep-alive to the controller, dial timeout 5 s, response-header timeout
+  15 s (60 s for `/upload` and `/presets.json`)
+- request bodies streamed (uploads are multipart)
+- gzip responses to the browser when the client accepts it (`presets.json`
+  shrinks ~10×); never for `/ws`
+- `/c/:id/ws` → WebSocket to the controller's `/ws`, piped raw (TCP after the
+  upgrade), closed after 5 minutes (the page reconnects)
+- if the controller has an outlet that is `off`, proxy calls return 503
+  `{error: "powered off", power: "off"}` immediately instead of hanging
+- controller unreachable → 502 `{error}` (after a failed dial, queued calls
+  fail fast for 3 s instead of each waiting 5 s); response-header timeout or
+  a body that stalls for 20 s → 504 `{error}`
+
+### Power orchestration (`POST /api/controllers/:id/power`)
+
+- **on:** outlet on (if configured) → poll `/json/info` until it answers (up to
+  `bootWaitSec`) → `{"on":true}` to WLED. Status goes `booting` → `on`.
+- **off:** `{"on":false}` to WLED (fade) → wait `offDelaySec` → outlet off.
+- Without an outlet it only toggles WLED's `on`.
+- Schedules with action `power` use exactly this; other actions first make
+  sure the controller is on (power on with outlet if needed).
+
+### Scheduler
+
+Ticks every 15 s, computes due runs (local time, `TZ`), handles DST, does not
+double-run after restart (persists lastRun), and does not run missed
+schedules older than 2 minutes on start. Sunrise/sunset from `location`
+(NOAA algorithm in `lib/sun.js`, no deps). Results go to the log + SSE.
+
+## WLED engine (WebAssembly)
+
+Real WLED effect code (`wled00/FX.cpp`, `FX_fcn.cpp`, `colors.cpp`, palettes,
+the FastLED pieces they use), pinned to one WLED release, compiled with
+emscripten against small shim headers (Arduino, FastLED platform bits,
+`wled.h` globals). License: WLED is EUPL-1.2; the engine's sources and wasm
+keep that license (see `engine/LICENSE`), the rest of the studio stays MIT.
+
+JS API — `www/engine/wled-engine.js`, an ES module that works in browsers
+and in Node:
+
+```js
+import { createEngine } from "./engine/wled-engine.js";
+const eng = await createEngine({ ledCount: 300 });   // loads wled-engine.wasm next to it
+eng.effects        // string[]   same as WLED /json/eff for the pinned version
+eng.fxdata         // string[]   same as /json/fxdata
+eng.palettes       // string[]   same as /json/pal
+eng.version        // "16.0.1"  (pinned: WLED v16.0.1, see engine/src/wled-version.env)
+eng.meta           // { ver, vid, tag, commit, fxcount, palcount, maxseg }
+eng.setLedCount(n)
+eng.setMatrix({ w, h, serpentine, vertical, bottomStart, rightStart } | null)   // 2D panel
+eng.setState(state, { presetId })   // WLED's own deserializeState(): seg merge by id / selected segs,
+                                    // "~" increments, hex/"r" colors, on:"t", transition/tt; presets,
+                                    // playlists, psave/pdel are the host's job (a resolved "ps" is returned)
+eng.getState({ forPreset, includeBri, segmentBounds, selectedOnly })  // WLED's serializeState() = GET /json/state
+eng.render(nowMs) → Uint8Array (ledCount*3, RGB, after segment + global brightness, before gamma;
+                    effects run at WLED's own 42 fps internally; the array is reused per call)
+eng.liveFrame() → Uint8Array   // WLED's websocket live-view message ('L', 1|2, [w, h], RGB...)
+eng.paletteColors(id, n = 16) → [[r,g,b], ...]
+eng.palx(page) → /json/palx?page=n;  eng.info() → { count, fps, lc, seglc, matrix, bri, ... }
+eng.setOptions({ fps, audio: "silence"|"simulate", gamma });  eng.seed(n);  eng.setClock(unixSec)
+eng.destroy()
+```
+
+Several engines can coexist (one per controller / preview).
+
+`www/engine/wledsim-wasm.js` exposes the same surface as v1's `window.WledSim`
+(`setEffects, setPalettes, setColorMode, supported, paletteCss, render(layers,
+count, t)`), backed by the wasm engine, mapping effect **names** from the
+controller's `/json/eff` to engine ids (controllers may run another WLED
+version). Effects the engine doesn't have fall back to `effects.js`.
+Classic pages: `<script src="effects.js"></script><script type="module"
+src="engine/wledsim-wasm.js"></script>` replaces `window.WledSim` at once
+(forwarding to effects.js until the wasm is ready, and for good if it fails);
+modules can `import { createWledSim }` instead.
+
+## Virtual controllers (`emu/`)
+
+```
+node emu/wled-emu.js --port 9101 --name Roofline --leds 300 [--port 9102 --name Tree --leds 200 ...]
+     [--flaky]     random 503s / latency like a busy ESP32
+     [--data DIR]  where presets.json and uploaded files live (default: tmp; DIR/<port> per controller)
+     [--www DIR]   also serve DIR (e.g. www/) so pages can be tested same-origin
+     [--matrix WxH] (per controller) 2D panel     [--host ADDR] listen address (127.0.0.1)
+```
+`import { startEmulator } from "./emu/wled-emu.js"` starts one in-process
+(`await startEmulator({ port, name, leds, flaky, dataDir })` → `.url`, `.close()`).
+--flaky also caps connections at 4 (extra ones are dropped) like an ESP32.
+
+Each virtual controller implements the WLED API the studio uses:
+`/json`, `/json/state` (GET/POST, WLED merge semantics incl. `seg` by id,
+`ps` to apply presets, playlists with `pl`, `transition`), `/json/info`,
+`/json/si`, `/json/eff`, `/json/fxdata`, `/json/pal`, `/json/palx?page=n`,
+`/presets.json`, `/cfg.json`, `POST /upload` (multipart, stores files),
+`GET /<file>` for uploaded files, `/ws` (state+info pushed on change, and
+`{"lv":true}` → binary `L` live-view frames at ~20 fps, rendered by the
+wasm engine). Plus emulator-only admin routes:
+
+```
+POST /__emu/power  { on }  → off: drop every connection except /__emu/* (as if unplugged); on: "boot" after 2 s (state reset, files kept)
+GET  /__emu/state          → internal state for tests
+```
+
+`emu/ha-mock.js --port 9200 --token test --link switch.roof_outlet=http://127.0.0.1:9101 ...`
+fakes HA's REST API (`/api/`, `/api/states`, `/api/states/:id`,
+`/api/services/{switch,light,input_boolean}/{turn_on,turn_off,toggle}`)
+and calls `/__emu/power` on the linked emulator.
+
+## Web app
+
+- Plain ES modules, no build step, no frameworks. Shared design system in
+  `www/css/`, shared header/nav in `www/js/shell.js`.
+- Pages: Dashboard (controller cards: status, outlet, power, brightness,
+  live mini-strip, quick presets) · Studio (per controller) · Layouts ·
+  Schedules · Settings.
+- Live updates via `/api/events` (SSE) + each controller's `/c/:id/ws`.
+- Studio ↔ layout view: `studio.html` exposes `window.studioBuild = { getLayers(), count, focus,
+  controllerId, mount (#studio-layout, hidden until used), onChange(fn) → unsub, colors(tSec?) →
+  [[r,g,b]|null] per LED (gamma applied, as the build strip shows), live() → last live-view RGB
+  bytes, onLive(fn) → unsub }`. The studio's JS is classic scripts in `www/js/studio/` (shared
+  global scope, v1 code); `?host=` still runs it directly against a controller without the server.
+- Mobile first: works at 360 px wide, touch targets ≥ 40 px, no horizontal
+  scroll, installable (manifest + icons), respects reduced motion.
+- Theme: dark, deep navy/charcoal surfaces, one accent (`#6aa8ff`),
+  pixel-art icons drawn as crisp SVG `<rect>`s, pixel font only for small
+  accents (logo, section labels), system UI font for everything else.
+
+## Ports used in development
+
+| | |
+|---|---|
+| 8080 | studio server |
+| 9101–9103 | virtual controllers |
+| 9200 | mock Home Assistant |
+| 16xxx/17xxx/18xxx/19xxx | reserved for individual agents' own test runs (layout/web/server/engine) |

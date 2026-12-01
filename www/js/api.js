@@ -1,0 +1,126 @@
+// WLED Studio — client for the server API (docs/ARCHITECTURE.md, "Server HTTP API").
+//
+// Every call returns a Promise. Failures throw ApiError (an Error) whose
+// message is human readable (the server's { error } text when there is one),
+// with .status (HTTP status, 0 = network/timeout) and .data (parsed body).
+//
+//   import { api, ApiError, request, wled } from "./api.js";
+//   const { controllers } = await api.controllers.list();
+//   await api.controllers.power(id, true);
+//   const presets = await wled(id).presets();
+
+export class ApiError extends Error {
+  constructor(message, { status = 0, data = null, path = "" } = {}) {
+    super(message); this.name = "ApiError"; this.status = status; this.data = data; this.path = path;
+  }
+  /** the controller proxy refused because the outlet is off */
+  get poweredOff() { return this.status === 503 && this.data?.power === "off"; }
+  get offline() { return this.status === 0 || this.status === 502 || this.status === 504; }
+}
+
+// Optional base for a server on another origin (tests): <meta name="studio-api" content="http://host:port">
+const ORIGIN = (typeof document !== "undefined" && document.querySelector('meta[name="studio-api"]')?.content) || "";
+
+/**
+ * request(method, path, body?, { timeout = 10000, signal, raw }) → parsed JSON (or Response if raw)
+ */
+export async function request(method, path, body, { timeout = 10000, signal, raw = false, headers = {} } = {}) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new DOMException("timeout", "TimeoutError")), timeout);
+  const onAbort = () => ac.abort(signal.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const opt = { method, signal: ac.signal, headers: { Accept: "application/json", ...headers } };
+  if (body !== undefined) {
+    if (body instanceof FormData || body instanceof Blob) opt.body = body;
+    else { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  }
+  let r;
+  try { r = await fetch(ORIGIN + path, opt); }
+  catch (e) {
+    const aborted = ac.signal.aborted && !signal?.aborted;
+    if (signal?.aborted) throw e;
+    throw new ApiError(aborted ? "The request timed out. Check that the studio server is running" : "Can't reach the studio server", { status: 0, path });
+  } finally { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); }
+  if (raw) return r;
+  const text = await r.text().catch(() => "");
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch { data = null; } }
+  if (!r.ok) {
+    const msg = data?.error || (r.status === 404 ? "Not found" : r.status === 503 ? "The controller is busy or unavailable" : `Request failed (HTTP ${r.status})`);
+    throw new ApiError(msg, { status: r.status, data, path });
+  }
+  return data ?? {};
+}
+const get = (p, o) => request("GET", p, undefined, o);
+const post = (p, b, o) => request("POST", p, b ?? {}, o);
+const patch = (p, b, o) => request("PATCH", p, b, o);
+const put = (p, b, o) => request("PUT", p, b, o);
+const del = (p, o) => request("DELETE", p, undefined, o);
+const enc = encodeURIComponent;
+const arr = (d, k) => Array.isArray(d) ? d : (d?.[k] || []);
+
+export const api = {
+  health: () => get("/api/health", { timeout: 5000 }),
+
+  controllers: {
+    /** → { controllers: Controller[] } */
+    list: async () => ({ controllers: arr(await get("/api/controllers"), "controllers") }),
+    create: body => post("/api/controllers", body),
+    update: (id, body) => patch(`/api/controllers/${enc(id)}`, body),
+    remove: id => del(`/api/controllers/${enc(id)}`),
+    reorder: ids => post("/api/controllers/reorder", { ids }),
+    status: id => get(`/api/controllers/${enc(id)}/status`),
+    /** orchestrated power (outlet + WLED); can take a while when booting */
+    power: (id, on) => post(`/api/controllers/${enc(id)}/power`, { on: !!on }, { timeout: 120000 }),
+  },
+  /** → { [id]: Status } */
+  status: () => get("/api/status"),
+  /** → { ok, info?, error? } */
+  probe: host => post("/api/probe", { host }, { timeout: 12000 }),
+  /** → { found: [{ host, name, mac }] } */
+  discover: async () => ({ found: arr(await get("/api/discover", { timeout: 15000 }), "found") }),
+
+  schedules: {
+    list: async () => ({ schedules: arr(await get("/api/schedules"), "schedules") }),
+    create: body => post("/api/schedules", body),
+    update: (id, body) => patch(`/api/schedules/${enc(id)}`, body),
+    remove: id => del(`/api/schedules/${enc(id)}`),
+    run: id => post(`/api/schedules/${enc(id)}/run`, {}, { timeout: 120000 }),
+    /** → { next: [{ scheduleId, at }] } */
+    upcoming: async (days = 7) => ({ next: arr(await get(`/api/schedules/upcoming?days=${days}`), "next") }),
+  },
+  /** → { entries: [{ at, kind, controllerId?, scheduleId?, ok, msg }] } */
+  log: async (limit = 100) => ({ entries: arr(await get(`/api/log?limit=${limit}`), "entries") }),
+
+  settings: {
+    get: () => get("/api/settings"),
+    put: body => put("/api/settings", body),
+  },
+  ha: {
+    test: () => post("/api/ha/test", {}, { timeout: 15000 }),
+    entities: async (domain = "switch,light,input_boolean") => ({ entities: arr(await get(`/api/ha/entities?domain=${enc(domain)}`, { timeout: 15000 }), "entities") }),
+  },
+
+  layouts: {
+    list: async () => ({ layouts: arr(await get("/api/layouts"), "layouts") }),
+    get: id => get(`/api/layouts/${enc(id)}`),
+    put: (id, layout) => put(`/api/layouts/${enc(id)}`, layout),
+    create: layout => post("/api/layouts", layout),
+    remove: id => del(`/api/layouts/${enc(id)}`),
+  },
+};
+
+/** WLED's own API through the server's controller proxy: /c/:id/... */
+export function wled(id, { timeout = 10000 } = {}) {
+  const base = `/c/${enc(id)}`;
+  return {
+    base,
+    get: (path, o) => get(base + path, { timeout, ...o }),
+    post: (path, body, o) => post(base + path, body, { timeout, ...o }),
+    info: () => get(base + "/json/info", { timeout }),
+    state: () => get(base + "/json/state", { timeout }),
+    setState: body => post(base + "/json/state", body, { timeout }),
+    presets: () => get(base + "/presets.json", { timeout: 30000 }),
+    wsUrl: () => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + base + "/ws",
+  };
+}

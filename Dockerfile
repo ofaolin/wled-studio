@@ -1,17 +1,35 @@
-FROM caddy:2-alpine
+# WLED Studio v2: one Node process (no npm dependencies) serving the web app,
+# the /api, the /c/:id controller proxy and the scheduler.
+FROM node:22-alpine
 
 LABEL org.opencontainers.image.title="WLED Studio" \
-      org.opencontainers.image.description="A lightweight web app for building complex WLED lighting scenes" \
+      org.opencontainers.image.description="A web app for WLED controllers: scenes, schedules, layouts and Home Assistant outlets" \
       org.opencontainers.image.source="https://github.com/ofaolin/wled-studio" \
       org.opencontainers.image.licenses="MIT"
 
-ENV PORT=80
-COPY Caddyfile /etc/caddy/Caddyfile
-COPY entrypoint.sh /usr/local/bin/wled-studio
-COPY www /srv
+ENV NODE_ENV=production \
+    PORT=80 \
+    DATA_DIR=/data
 
+WORKDIR /app
+COPY package.json ./
+COPY server ./server
+COPY www ./www
+COPY entrypoint.sh /usr/local/bin/wled-studio
+
+# Run as the image's unprivileged "node" user. Port 80 inside the container
+# needs CAP_NET_BIND_SERVICE for a non-root user; Docker grants it by
+# default, and setting it on the binary covers runtimes that drop it.
+RUN apk add --no-cache libcap tzdata \
+ && setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")" \
+ && apk del libcap \
+ && chmod 0755 /usr/local/bin/wled-studio \
+ && mkdir -p /data && chown node:node /data
+
+USER node
+VOLUME /data
 EXPOSE 80
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
-  CMD wget -q --spider "http://127.0.0.1:${PORT}/studio/" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/api/health" || exit 1
 
 ENTRYPOINT ["/usr/local/bin/wled-studio"]

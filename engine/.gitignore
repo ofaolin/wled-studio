@@ -1,0 +1,3 @@
+# upstream WLED checkout and intermediate build files (re-created by build.sh)
+.vendor/
+build/

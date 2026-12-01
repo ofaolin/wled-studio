@@ -1,0 +1,1634 @@
+// Layout designer page (layout.html): draw the lights, map them to controllers,
+// split them into sections, and watch them live or previewed.
+import * as M from "./model.js";
+import { LayoutView } from "./view.js";
+import { LiveSource, PreviewSource } from "./sources.js";
+import { TEMPLATES, BLANK, templateSvg } from "./templates.js";
+import { icon } from "./icons.js";
+import { toast, confirmDialog, promptDialog, openDialog, closeDialog, esc, h, debounce } from "../ui.js";
+
+const $ = s => document.querySelector(s);
+const LS_PREFS = "wled-studio.layout.prefs";
+const LS_DRAFT = id => `wled-studio.layout.draft.${id}`;
+const LS_LAST = "wled-studio.layout.last";
+const SPACING = 12;
+
+// ------------------------------------------------------------ state
+const S = {
+  list: [],               // [{id, name, updatedAt}]
+  controllers: [],        // [{id, name, color, ...}]
+  status: {},             // id → Status
+  layout: null,           // current Layout (immutable)
+  base: null,             // server updatedAt the current layout is based on
+  hist: null,
+  tool: "select",
+  runId: null,            // selected run
+  vertex: -1,             // selected vertex of the selected run
+  sel: new Set(),         // selected bulbs (geometry indexes) for sections
+  mode: "design",
+  drag: null,             // active pointer gesture
+  draft: null,            // path being drawn { points, closed }
+  hover: null,            // world pos of the pointer
+  hoverRun: -1,
+  ident: null,            // { cid, led, snapshot }
+  prefs: { grid: false, gridSize: 20, snap: true, labels: false, tab: "runs", polySides: 6, matrix: [16, 16] },
+  sources: new Map(),     // controllerId → LiveSource | PreviewSource
+  srcStatus: new Map(),
+  fx: null,               // preview override
+};
+try { Object.assign(S.prefs, JSON.parse(localStorage.getItem(LS_PREFS) || "{}")); } catch {}
+const savePrefs = () => { try { localStorage.setItem(LS_PREFS, JSON.stringify(S.prefs)); } catch {} };
+
+// ------------------------------------------------------------ api
+async function api(path, { method = "GET", body, timeout = 15000 } = {}) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const r = await fetch(path, { method, signal: ctl.signal, headers: body !== undefined ? { "Content-Type": "application/json" } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const txt = await r.text();
+    let data = null; try { data = txt ? JSON.parse(txt) : null; } catch {}
+    if (!r.ok) { const e = new Error(data?.error || `${r.status} ${r.statusText || "error"}`); e.status = r.status; throw e; }
+    return data;
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("timed out");
+    throw e;
+  } finally { clearTimeout(t); }
+}
+const ctrl = id => S.controllers.find(c => c.id === id);
+const ctrlName = id => ctrl(id)?.name || (id ? "Unknown controller" : "No controller");
+const ctrlColors = () => Object.fromEntries(S.controllers.map(c => [c.id, c.color || "#6aa8ff"]));
+const ledCountOf = id => S.status[id]?.info?.leds?.count || 0;
+
+// ------------------------------------------------------------ shell
+async function mountShell() {
+  try {
+    const m = await import("../shell.js");
+    if (typeof m.mountShell === "function") { m.mountShell({ page: "layouts", title: "Layouts", pageHead: false, wide: true }); return; }
+  } catch (e) { console.warn("shell unavailable", e); }
+  // fallback header if the shared shell can't load
+  const hd = h("header", { class: "app-header lp-fallback-head" });
+  hd.innerHTML = `<div class="app-header-inner"><a class="brand" href="index.html"><span class="brand-word"><b>WLED <span>Studio</span></b></span></a>
+    <nav class="app-nav" aria-label="Main"><a class="nav-link" href="index.html">Dashboard</a><a class="nav-link" href="layout.html" aria-current="page">Layouts</a><a class="nav-link" href="schedules.html">Schedules</a><a class="nav-link" href="settings.html">Settings</a></nav></div>`;
+  document.body.prepend(hd);
+}
+
+// ------------------------------------------------------------ view
+let view;
+const geom = () => view.geom;
+function setupView() {
+  view = new LayoutView($("#canvasWrap"), {
+    dragPan: false, showCanvas: true, padding: 44, grid: S.prefs.grid ? S.prefs.gridSize : 0, labels: S.prefs.labels,
+    controllerColors: ctrlColors(), designColor: designColor, onOverlay: drawOverlay,
+    onGesture: cancelGesture, onViewChange: v => { updateZoom(v); saveViewSoon(); },
+  });
+  view.canvas.tabIndex = 0;
+  view.canvas.setAttribute("aria-label", "Layout drawing");
+}
+let secColorCache = null;
+function rebuildDesignColors() {
+  const g = geom(), L = S.layout;
+  secColorCache = null;
+  if (!g || !L?.sections.length) return;
+  const arr = new Array(g.n).fill(null);
+  for (const s of L.sections) {
+    const c = hex2rgb(s.color);
+    for (const i of M.sectionBulbs(g, s)) arr[i] = c;
+  }
+  secColorCache = arr;
+}
+function designColor(i, g) {
+  if (S.tool === "lasso" || S.prefs.tab === "sections") { if (secColorCache?.[i]) return secColorCache[i]; return DIM; }
+  if (S.runId && S.layout.runs[g.run[i]]?.id !== S.runId) return MUTED;
+  return null;
+}
+const DIM = [90, 96, 110], MUTED = [120, 126, 140];
+const hex2rgb = h => { const v = parseInt(String(h).slice(1), 16); return [v >> 16, (v >> 8) & 255, v & 255]; };
+const saveViewSoon = debounce(() => { if (S.layout && view) try { sessionStorage.setItem("lv." + S.layout.id, JSON.stringify(view.getView())); } catch {} }, 400);
+function updateZoom(v = view) { if (v) $("#zoomPct").textContent = Math.round(v.scale * 100) + "%"; }
+
+// ------------------------------------------------------------ layout lifecycle
+async function loadLists() {
+  const [ls, cs] = await Promise.allSettled([api("/api/layouts"), api("/api/controllers")]);
+  if (ls.status === "fulfilled") S.list = ls.value?.layouts || [];
+  else throw ls.reason;
+  S.controllers = cs.status === "fulfilled" ? cs.value?.controllers || [] : [];
+  api("/api/status").then(st => { if (st && typeof st === "object") { S.status = st; renderPanel(); } }).catch(() => {});
+  view?.setOptions({ controllerColors: ctrlColors() });
+}
+
+async function openLayout(id) {
+  await endIdentify();
+  stopSources();
+  let l;
+  try { l = await api(`/api/layouts/${encodeURIComponent(id)}`); }
+  catch (e) {
+    const d = readDraft(id);
+    if (!d) { toast(`Couldn't open the layout: ${e.message}`, { kind: "error" }); return; }
+    l = d.layout; toast("Server unreachable — opened your local copy", { kind: "warn" });
+  }
+  S.base = l.updatedAt || null;
+  let layout = M.normalizeLayout(l);
+  // a local draft newer than the server copy?
+  const d = readDraft(id);
+  if (d && JSON.stringify(M.normalizeLayout(d.layout)) !== JSON.stringify(layout)) {
+    if (d.base === S.base) { layout = M.normalizeLayout(d.layout); toast("Restored changes that weren't saved yet", { kind: "info" }); setTimeout(() => scheduleSave(), 50); }
+    else showBanner("draft", `You have unsaved changes from ${new Date(d.at).toLocaleString()} for this layout, but it was changed elsewhere since.`, [
+      ["Restore my changes", () => { commit(M.normalizeLayout({ ...d.layout, id })); hideBanner(); }],
+      ["Discard", () => { clearDraft(id); hideBanner(); }],
+    ]);
+  }
+  S.layout = layout;
+  S.hist = new M.History(layout);
+  S.runId = null; S.vertex = -1; S.sel.clear(); S.draft = null;
+  try { localStorage.setItem(LS_LAST, id); } catch {}
+  history.replaceState(null, "", `?id=${encodeURIComponent(id)}`);
+  view.setLayout(layout);
+  let v = null; try { v = JSON.parse(sessionStorage.getItem("lv." + id) || "null"); } catch {}
+  if (v) view.setView(v); else view.fit();
+  rebuildDesignColors();
+  setSave(isDirty ? "dirty" : "saved");
+  renderAll();
+  if (S.mode !== "design") startSources();
+}
+
+async function createLayout({ name, template, controllerId }) {
+  const t = template.build();
+  const runs = t.runs.map((r, i) => ({ ...r, id: M.uid("r"), controllerId: controllerId || "", start: 0 }));
+  // runs from one template on one controller follow each other
+  let next = 0; for (const r of runs) { r.start = next; next += r.count; }
+  const body = M.normalizeLayout({ name: name || template.name, canvas: { w: 1600, h: 900 }, runs, sections: [] });
+  delete body.id; delete body.updatedAt;
+  const l = await api("/api/layouts", { method: "POST", body });
+  S.list.push({ id: l.id, name: l.name, updatedAt: l.updatedAt });
+  renderLayoutSelect();
+  await openLayout(l.id);
+  if (runs[0]) select(runs[0].id);
+  return l;
+}
+
+async function layoutAction(act) {
+  const L = S.layout;
+  if (act === "new") return openNewDialog();
+  if (!L) return;
+  if (act === "rename") {
+    const name = await promptDialog({ title: "Rename layout", label: "Name", value: L.name, confirmLabel: "Rename" });
+    if (name && name.trim()) commit({ ...L, name: name.trim().slice(0, 80) });
+  } else if (act === "duplicate") {
+    const body = { ...L, name: `${L.name} copy` }; delete body.id; delete body.updatedAt;
+    try { const l = await api("/api/layouts", { method: "POST", body }); S.list.push(l); renderLayoutSelect(); await openLayout(l.id); toast("Duplicated", { kind: "success" }); }
+    catch (e) { toast(`Couldn't duplicate: ${e.message}`, { kind: "error" }); }
+  } else if (act === "export") {
+    const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(L, null, 1)], { type: "application/json" })), download: `${L.name.replace(/[^\w-]+/g, "-")}.layout.json` });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } else if (act === "delete") {
+    if (!(await confirmDialog({ title: `Delete “${L.name}”?`, message: "The drawing, its runs and sections are removed for everyone. This can't be undone.", confirmLabel: "Delete layout", danger: true }))) return;
+    try {
+      clearTimeout(saveTimer); isDirty = false;
+      await api(`/api/layouts/${encodeURIComponent(L.id)}`, { method: "DELETE" });
+      clearDraft(L.id);
+      S.list = S.list.filter(x => x.id !== L.id);
+      S.layout = null; stopSources();
+      renderLayoutSelect();
+      if (S.list[0]) await openLayout(S.list[0].id); else { view.setLayout(null); renderAll(); }
+      toast("Layout deleted");
+    } catch (e) { toast(`Couldn't delete: ${e.message}`, { kind: "error" }); }
+  }
+}
+
+// ------------------------------------------------------------ commit / undo / autosave
+/** Replace the layout with a new version (pushes undo history, autosaves). */
+function commit(next, key = null) {
+  if (!next || next === S.layout) return;
+  S.layout = next;
+  S.hist.push(next, key);
+  afterChange();
+  scheduleSave();
+}
+/** Show a layout while dragging, without history/saving. */
+function preview(next) { S.layout = next; view.setLayout(next); rebuildDesignColors(); }
+function afterChange() {
+  view.setLayout(S.layout);
+  if (S.runId && !S.layout.runs.some(r => r.id === S.runId)) { S.runId = null; S.vertex = -1; }
+  S.sel = new Set([...S.sel].filter(i => i < geom().n));
+  rebuildDesignColors();
+  renderPanel(); renderUndo(); renderLayoutSelect(); renderEmpty();
+  if (S.mode !== "design") syncSources();
+}
+function undo() { if (!S.hist?.canUndo) return; cancelGesture(); S.layout = S.hist.undo(); afterChange(); scheduleSave(); }
+function redo() { if (!S.hist?.canRedo) return; cancelGesture(); S.layout = S.hist.redo(); afterChange(); scheduleSave(); }
+function renderUndo() { $("#undoBtn").disabled = !S.hist?.canUndo; $("#redoBtn").disabled = !S.hist?.canRedo; }
+
+let saveTimer = 0, saving = false, isDirty = false, saveFails = 0, draftTimer = 0;
+function scheduleSave(ms = 800) {
+  if (!S.layout) return;
+  isDirty = true; setSave("dirty");
+  clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 250);
+  clearTimeout(saveTimer); saveTimer = setTimeout(save, ms);
+}
+async function save() {
+  if (!S.layout || !isDirty) return;
+  if (saving) { scheduleSave(400); return; }
+  const L = S.layout;
+  saving = true; isDirty = false; setSave("saving");
+  try {
+    // conflict check: has someone else saved this layout since we loaded it?
+    const list = await api("/api/layouts");
+    const srv = list?.layouts?.find(x => x.id === L.id);
+    if (srv && S.base && srv.updatedAt && srv.updatedAt !== S.base && !S.forceSave) {
+      isDirty = true; setSave("conflict", "Changed elsewhere");
+      showBanner("conflict", "This layout was changed on another device while you were editing.", [
+        ["Keep mine", () => { S.forceSave = true; hideBanner(); scheduleSave(0); }],
+        ["Load theirs", async () => { hideBanner(); clearDraft(L.id); isDirty = false; await openLayout(L.id); }],
+      ]);
+      return;
+    }
+    const body = { ...L }; delete body.updatedAt;
+    const res = await api(`/api/layouts/${encodeURIComponent(L.id)}`, { method: "PUT", body, timeout: 30000 });
+    S.base = res?.updatedAt || S.base; S.forceSave = false; saveFails = 0;
+    const item = S.list.find(x => x.id === L.id); if (item) { item.name = L.name; item.updatedAt = S.base; }
+    if (!isDirty) { clearDraft(L.id); setSave("saved"); }
+  } catch (e) {
+    isDirty = true; saveFails++;
+    writeDraft();
+    setSave("error", e.status === 413 ? "Too large to save" : "Not saved — kept on this device");
+    clearTimeout(saveTimer); saveTimer = setTimeout(save, Math.min(30000, 3000 * saveFails));
+  } finally { saving = false; }
+}
+function setSave(state, text) {
+  const el = $("#saveState");
+  el.dataset.state = state;
+  el.querySelector("span").textContent = text || { idle: "", saved: "Saved", dirty: "Unsaved changes", saving: "Saving…", error: "Not saved", conflict: "Conflict" }[state];
+  el.title = state === "error" ? "Your changes are kept in this browser and saved when the server is reachable again." : "";
+}
+function writeDraft() {
+  const L = S.layout; if (!L || !isDirty) return;
+  const rec = { at: Date.now(), base: S.base, layout: L };
+  try { localStorage.setItem(LS_DRAFT(L.id), JSON.stringify(rec)); }
+  catch { try { localStorage.setItem(LS_DRAFT(L.id), JSON.stringify({ ...rec, layout: { ...L, background: null }, noBg: true })); } catch {} }
+}
+function readDraft(id) { try { const d = JSON.parse(localStorage.getItem(LS_DRAFT(id)) || "null"); if (d?.noBg && d.layout) delete d.layout.background; return d?.layout ? d : null; } catch { return null; } }
+function clearDraft(id) { try { localStorage.removeItem(LS_DRAFT(id)); } catch {} }
+
+function showBanner(kind, msg, actions) {
+  const b = $("#banner");
+  b.innerHTML = "";
+  const c = h("div", { class: "callout callout-warn", role: "alert" });
+  c.innerHTML = icon("warning");
+  const body = h("div", {}, h("div", {}, msg));
+  const acts = h("div", { class: "callout-actions row wrap", style: { marginTop: "8px" } });
+  for (const [label, fn] of actions) acts.append(h("button", { class: "btn btn-sm btn-subtle", type: "button", onclick: fn }, label));
+  body.append(acts); c.append(body); b.append(c);
+  b.hidden = false; b.dataset.kind = kind;
+}
+function hideBanner() { $("#banner").hidden = true; }
+
+// ------------------------------------------------------------ selection helpers
+const runIndex = id => S.layout.runs.findIndex(r => r.id === id);
+const selRun = () => (S.runId ? S.layout.runs.find(r => r.id === S.runId) : null);
+function select(runId, vertex = -1) {
+  S.runId = runId; S.vertex = vertex;
+  if (runId && S.prefs.tab !== "runs" && !isPhone()) setTab("runs");
+  rebuildDesignColors(); view.invalidate(); renderPanel();
+}
+const tol = (px = 8) => px / view.scale;
+function snap(p, e, anchor) {
+  let q = [p[0], p[1]];
+  if (anchor && e?.shiftKey) q = M.snapAngle(anchor, q, 15);
+  else if (S.prefs.grid && S.prefs.snap && !e?.altKey) q = M.snapGrid(q, S.prefs.gridSize);
+  return [round1(q[0]), round1(q[1])];
+}
+const round1 = v => Math.round(v * 10) / 10;
+const isPhone = () => matchMedia("(max-width: 760px)").matches;
+
+function newRun(props) {
+  const prev = selRun() || S.layout.runs[S.layout.runs.length - 1];
+  const cid = prev?.controllerId || S.prefs.lastCtrl || S.controllers[0]?.id || "";
+  const start = M.nextFreeIndex(S.layout, cid);
+  const n = S.layout.runs.length + 1;
+  const { layout, run } = M.addRun(S.layout, { name: `Run ${n}`, controllerId: cid, start, bulbSize: prev?.bulbSize || 10, ...props });
+  commit(layout);
+  select(run.id);
+  setTool("select");
+  return run;
+}
+
+// ------------------------------------------------------------ tools
+const TOOLS = [
+  { id: "select", key: "v", name: "Select & move", hint: "Click a run to select it, drag to move it. Drag points to reshape; double-click an edge to add a point." },
+  { id: "hand", key: "h", name: "Pan", hint: "Drag to pan. Scroll or pinch to zoom." },
+  "|",
+  { id: "path", key: "p", name: "Draw path", hint: "Click to add points, drag to draw freehand. Click the first point to close; <kbd>Enter</kbd> or double-click to finish. <kbd>Shift</kbd> snaps angles." },
+  { id: "line", key: "l", name: "Straight line", hint: "Drag to draw a line. <kbd>Shift</kbd> snaps to 15°." },
+  { id: "rect", key: "r", name: "Rectangle", hint: "Drag a box for a window or door frame. <kbd>Shift</kbd> for a square." },
+  { id: "arch", key: "a", name: "Arch", hint: "Drag a box for an arch (open at the bottom)." },
+  { id: "circle", key: "c", name: "Circle / ellipse", hint: "Drag a box for an ellipse. <kbd>Shift</kbd> for a circle." },
+  { id: "polygon", key: "g", name: "Polygon", hint: "Drag to size a regular polygon. Sides are set in the Runs panel afterwards." },
+  { id: "matrix", key: "m", name: "Matrix / panel", hint: "Drag a box for an LED matrix (16×16 by default)." },
+  { id: "bulbs", key: "b", name: "Place bulbs", hint: "Click to place bulbs one by one (in LED order). Adds to the selected placed-bulb run." },
+  "|",
+  { id: "skip", key: "x", name: "Hide bulbs", hint: "Click bulbs to hide/show them (e.g. LEDs hidden in a gutter). Drag to paint." },
+  { id: "lasso", key: "s", name: "Select bulbs for sections", hint: "Drag a lasso around bulbs. <kbd>Shift</kbd> adds, <kbd>Alt</kbd> removes, click toggles one." },
+  { id: "identify", key: "i", name: "Identify on the lights", hint: "Click a bulb to light that single LED on the real controller. Leave this tool to restore." },
+];
+function renderTools() {
+  const box = $("#tools");
+  box.innerHTML = "";
+  for (const t of TOOLS) {
+    if (t === "|") { box.append(h("span", { class: "lp-tsep", "aria-hidden": "true" })); continue; }
+    const b = h("button", { class: "icon-btn", type: "button", "aria-pressed": String(S.tool === t.id), "aria-label": `${t.name} (${t.key.toUpperCase()})`, "data-tip": `${t.name}  ${t.key.toUpperCase()}`, "data-tool": t.id, html: icon(t.id, { size: 16 }) });
+    b.onclick = () => setTool(t.id);
+    box.append(b);
+  }
+}
+function setTool(id) {
+  if (S.tool === id) return;
+  if (S.tool === "identify" && id !== "identify") endIdentify();
+  if (S.draft && id !== "path") finishPath();
+  cancelGesture();
+  S.tool = id;
+  $("#main").dataset.tool = id;
+  for (const b of document.querySelectorAll("#tools [data-tool]")) b.setAttribute("aria-pressed", String(b.dataset.tool === id));
+  if (id === "lasso" && !isPhone()) setTab("sections");
+  rebuildDesignColors();
+  renderHint(); view.invalidate();
+}
+function renderHint(text) {
+  const t = TOOLS.find(x => x.id === S.tool);
+  let s = text ?? (t?.hint || "");
+  if (S.mode !== "design" && S.tool === "select") s = S.mode === "live" ? "Showing the lights as they are right now." : "Previewing on the drawing — the real lights are not changed.";
+  if (isPhone()) s = s.replace(/<kbd>[^<]*<\/kbd>[^.]*\./g, "").replace(/double-click/g, "double-tap").replace(/Click/g, "Tap").replace(/click/g, "tap");
+  $("#hint").innerHTML = s;
+  clearTimeout(renderHint.t);
+  if (s) renderHint.t = setTimeout(() => { $("#hint").innerHTML = ""; }, S.draft ? 60000 : 7000);
+}
+
+// pointer gestures ---------------------------------------------------
+function cancelGesture() {
+  const d = S.drag; S.drag = null;
+  if (d?.orig && d.orig !== S.layout) preview(d.orig);   // undo the uncommitted drag
+  view?.invalidate();
+}
+function pt(e) { return view.toWorld(e.clientX, e.clientY); }
+
+function onDown(e) {
+  if (!S.layout || e.button > 0) return;
+  view.canvas.focus({ preventScroll: true });
+  const p = pt(e);
+  try { view.canvas.setPointerCapture(e.pointerId); } catch {}
+  const T = S.tool;
+  if (T === "hand" || (S.mode !== "design" && T === "select" && !S.runId)) { view.startPan(e); return; }
+  if (T === "select") return downSelect(e, p);
+  if (T === "path") return downPath(e, p);
+  if (T === "line") { S.drag = { kind: "line", a: snap(p, e), b: snap(p, e), sx: e.clientX, sy: e.clientY }; return; }
+  if (["rect", "arch", "circle", "polygon", "matrix"].includes(T)) { const a = snap(p, e); S.drag = { kind: "box", tool: T, a, b: a, sx: e.clientX, sy: e.clientY }; return; }
+  if (T === "bulbs") return downBulbs(e, p);
+  if (T === "skip") return downSkip(e, p);
+  if (T === "lasso") { S.drag = { kind: "lasso", pts: [p], sx: e.clientX, sy: e.clientY, shift: e.shiftKey, alt: e.altKey }; return; }
+  if (T === "identify") {
+    const i = M.hitBulb(geom(), p[0], p[1], tol(14));
+    if (i >= 0) identify(geom().controllers[geom().ctrl[i]], geom().led[i]);
+    else view.startPan(e);
+  }
+}
+
+function downSelect(e, p) {
+  const L = S.layout, g = geom(), r = selRun(), t8 = tol(isTouch(e) ? 16 : 8);
+  if (r) {
+    // handles of the selected run first
+    if (r.shape === "matrix") {
+      const m = r.matrix, corners = [[m.x, m.y], [m.x + m.w, m.y], [m.x + m.w, m.y + m.h], [m.x, m.y + m.h]];
+      const c = M.hitVertex(corners, p[0], p[1], t8);
+      if (c >= 0) { S.drag = { kind: "mresize", corner: c, orig: L, fixed: corners[(c + 2) % 4] }; return; }
+    } else if (r.bulbs) {
+      const k = M.hitVertex(r.bulbs, p[0], p[1], t8);
+      if (k >= 0) { S.vertex = -1; S.drag = { kind: "bulb", k, orig: L, start: p }; return; }
+    } else {
+      const v = M.hitVertex(r.points, p[0], p[1], t8);
+      if (v >= 0) { S.vertex = v; S.drag = { kind: "vertex", v, orig: L, start: p }; renderPanel(); view.invalidate(); return; }
+      const mid = midHandles(r).findIndex(m => Math.hypot(m[0] - p[0], m[1] - p[1]) <= t8);
+      if (mid >= 0) {
+        const mp = midHandles(r)[mid];
+        const l2 = M.updateRun(L, r.id, M.insertPoint(r, mid, mp));
+        S.vertex = mid + 1; preview(l2);
+        S.drag = { kind: "vertex", v: mid + 1, orig: L, start: p, inserted: true };
+        return;
+      }
+    }
+  }
+  const ri = M.hitRun(L, g, p[0], p[1], t8);
+  if (ri >= 0) {
+    const id = L.runs[ri].id;
+    if (id !== S.runId) select(id);
+    S.drag = { kind: "move", id, orig: S.layout, start: p, moved: false };
+    return;
+  }
+  const bg = L.background;
+  if (bg && !bg.locked) {
+    const corner = [bg.x + bg.w, bg.y + bg.h];
+    if (Math.hypot(corner[0] - p[0], corner[1] - p[1]) <= t8 * 1.5) { S.drag = { kind: "bgscale", orig: L }; return; }
+    if (p[0] >= bg.x && p[0] <= bg.x + bg.w && p[1] >= bg.y && p[1] <= bg.y + bg.h) { S.drag = { kind: "bgmove", orig: L, start: p }; return; }
+  }
+  if (S.runId) select(null);
+  view.startPan(e);
+}
+const isTouch = e => e.pointerType === "touch" || e.pointerType === "pen";
+function midHandles(r) {
+  const out = [], n = r.points.length;
+  if (n < 2) return out;
+  const edges = r.closed && n > 2 ? n : n - 1;
+  for (let i = 0; i < edges; i++) { const a = r.points[i], b = r.points[(i + 1) % n]; out.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); }
+  // hide handles on edges too short to grab
+  return out.map((m, i) => { const a = r.points[i], b = r.points[(i + 1) % n]; return Math.hypot(a[0] - b[0], a[1] - b[1]) * view.scale > 36 ? m : [NaN, NaN]; });
+}
+
+function downPath(e, p) {
+  const q = snap(p, e, S.draft?.points[S.draft.points.length - 1]);
+  if (!S.draft) { S.draft = { points: [q] }; $("#drawBar").hidden = false; renderHint(); }
+  else {
+    const pts = S.draft.points, first = pts[0], last = pts[pts.length - 1];
+    if (pts.length >= 3 && Math.hypot(first[0] - p[0], first[1] - p[1]) <= tol(isTouch(e) ? 18 : 10)) { S.draft.closed = true; finishPath(); return; }
+    if (Math.hypot(last[0] - q[0], last[1] - q[1]) > tol(2)) pts.push(q);
+  }
+  S.drag = { kind: "pathpress", sx: e.clientX, sy: e.clientY, free: null };
+  view.invalidate();
+}
+function finishPath() {
+  const d = S.draft;
+  S.draft = null; $("#drawBar").hidden = true;
+  view.invalidate();
+  if (!d) return;
+  const pts = d.points.filter((p, i) => i === 0 || Math.hypot(p[0] - d.points[i - 1][0], p[1] - d.points[i - 1][1]) > 0.5);
+  if (pts.length < 2) { renderHint(""); return; }
+  const closed = !!d.closed && pts.length >= 3;
+  newRun({ name: `Path ${S.layout.runs.length + 1}`, points: pts, closed, count: M.suggestCount(pts, closed, SPACING) });
+  toast(`Run added: ${M.suggestCount(pts, closed, SPACING)} LEDs — adjust the count in the panel`);
+}
+
+function downBulbs(e, p) {
+  const q = snap(p, e);
+  let r = selRun();
+  if (r && r.bulbs && r.shape === "path") {
+    const bulbs = [...r.bulbs, q];
+    commit(M.updateRun(S.layout, r.id, { bulbs, count: Math.max(r.count, bulbs.length) }), "bulbs");
+  } else {
+    r = newRun({ name: `Bulbs ${S.layout.runs.length + 1}`, bulbs: [q], points: [], count: 1 });
+    setTool("bulbs");
+  }
+  view.invalidate();
+}
+
+// skip tool works on every slot, hidden ones included
+function hitAnyBulb(p, t) {
+  let best = null, bd = t * t;
+  S.layout.runs.forEach(r => {
+    const pos = M.runPositions(r, { includeSkipped: true });
+    for (let k = 0; k < r.count; k++) {
+      const d = (pos[k * 2] - p[0]) ** 2 + (pos[k * 2 + 1] - p[1]) ** 2;
+      if (d <= bd) { bd = d; best = { run: r, k }; }
+    }
+  });
+  return best;
+}
+function downSkip(e, p) {
+  const hit = hitAnyBulb(p, tol(isTouch(e) ? 16 : 10));
+  if (!hit) { view.startPan(e); return; }
+  const hide = !hit.run.skip.includes(hit.k);
+  S.drag = { kind: "skip", hide, orig: S.layout, touched: new Set([hit.run.id + ":" + hit.k]) };
+  applySkip(hit, hide);
+}
+function applySkip(hit, hide) {
+  const r = S.layout.runs.find(x => x.id === hit.run.id);
+  const set = new Set(r.skip);
+  if (hide) set.add(hit.k); else set.delete(hit.k);
+  preview(M.updateRun(S.layout, r.id, { skip: [...set] }));
+}
+
+function onMove(e) {
+  if (!S.layout) return;
+  const p = pt(e);
+  S.hover = p;
+  const d = S.drag;
+  if (!d) {
+    if (S.tool === "path" && S.draft) view.invalidate();
+    else if (S.tool === "select" && e.pointerType === "mouse") {
+      const ri = M.hitRun(S.layout, geom(), p[0], p[1], tol(8));
+      if (ri !== S.hoverRun) { S.hoverRun = ri; view.invalidate(); }
+      view.canvas.style.cursor = ri >= 0 ? "move" : "";
+    } else if (S.tool === "identify" || S.tool === "lasso" || S.tool === "skip" || S.tool === "bulbs") view.invalidate();
+    return;
+  }
+  const L0 = d.orig;
+  switch (d.kind) {
+    case "move": {
+      let dx = p[0] - d.start[0], dy = p[1] - d.start[1];
+      if (S.prefs.grid && S.prefs.snap && !e.altKey) { const g = S.prefs.gridSize; dx = Math.round(dx / g) * g; dy = Math.round(dy / g) * g; }
+      if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      if (!d.moved && Math.hypot(e.clientX - (d.sx ?? e.clientX), 0) === 0 && Math.hypot(dx, dy) * view.scale < 3) return;
+      d.moved = true;
+      const r = L0.runs.find(x => x.id === d.id);
+      preview({ ...L0, runs: L0.runs.map(x => (x.id === d.id ? M.translateRun(r, dx, dy) : x)) });
+      break;
+    }
+    case "vertex": {
+      const r = (d.inserted ? S.layout : L0).runs.find(x => x.id === S.runId);
+      const anchor = r.points[d.v - 1] || (r.closed ? r.points[r.points.length - 1] : r.points[d.v + 1]);
+      const q = snap(p, e, anchor);
+      const base = d.inserted ? S.layout : L0;
+      preview(M.updateRun(base, S.runId, M.setPoint(base.runs.find(x => x.id === S.runId), d.v, q)));
+      break;
+    }
+    case "bulb": {
+      const r = L0.runs.find(x => x.id === S.runId);
+      const bulbs = r.bulbs.slice(); bulbs[d.k] = snap(p, e);
+      preview(M.updateRun(L0, r.id, { bulbs }));
+      break;
+    }
+    case "mresize": {
+      const q = snap(p, e), f = d.fixed;
+      const r = L0.runs.find(x => x.id === S.runId);
+      preview(M.updateRun(L0, r.id, { matrix: { ...r.matrix, x: Math.min(q[0], f[0]), y: Math.min(q[1], f[1]), w: Math.max(4, Math.abs(q[0] - f[0])), h: Math.max(4, Math.abs(q[1] - f[1])) } }));
+      break;
+    }
+    case "bgmove": {
+      const b = L0.background;
+      preview({ ...L0, background: { ...b, x: round1(b.x + p[0] - d.start[0]), y: round1(b.y + p[1] - d.start[1]) } });
+      break;
+    }
+    case "bgscale": {
+      const b = L0.background, w = Math.max(50, p[0] - b.x), k = w / b.w;
+      preview({ ...L0, background: { ...b, w: round1(w), h: round1(b.h * k) } });
+      break;
+    }
+    case "pathpress": {
+      if (!d.free && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 6) d.free = [S.draft.points[S.draft.points.length - 1]];
+      if (d.free) { d.free.push([round1(p[0]), round1(p[1])]); }
+      view.invalidate();
+      break;
+    }
+    case "line": d.b = snap(p, e, d.a); view.invalidate(); break;
+    case "box": {
+      let b = snap(p, e);
+      if (e.shiftKey || d.tool === "polygon") { const s = Math.max(Math.abs(b[0] - d.a[0]), Math.abs(b[1] - d.a[1])); b = [d.a[0] + Math.sign(b[0] - d.a[0] || 1) * s, d.a[1] + Math.sign(b[1] - d.a[1] || 1) * s]; }
+      d.b = b; view.invalidate(); break;
+    }
+    case "lasso": d.pts.push(p); view.invalidate(); break;
+    case "skip": {
+      const hit = hitAnyBulb(p, tol(isTouch(e) ? 16 : 10));
+      if (hit && !d.touched.has(hit.run.id + ":" + hit.k)) { d.touched.add(hit.run.id + ":" + hit.k); applySkip(hit, d.hide); }
+      break;
+    }
+  }
+}
+
+function onUp(e) {
+  const d = S.drag;
+  if (!d) return;
+  S.drag = null;
+  const L0 = d.orig;
+  switch (d.kind) {
+    case "move": if (d.moved) commitFrom(L0); else S.layout = L0; break;
+    case "vertex": case "bulb": case "mresize": case "bgmove": case "bgscale": case "skip": commitFrom(L0); break;
+    case "pathpress":
+      if (d.free && S.draft) {
+        const simp = M.simplify(d.free, tol(1.5)).map(q => [round1(q[0]), round1(q[1])]);
+        S.draft.points.push(...simp.slice(1));
+      }
+      break;
+    case "line": {
+      if (Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]) * view.scale < 6) { toast("Drag to draw a line"); break; }
+      const pts = [d.a, d.b];
+      newRun({ name: `Line ${S.layout.runs.length + 1}`, points: pts, count: M.suggestCount(pts, false, SPACING) });
+      break;
+    }
+    case "box": finishBox(d); break;
+    case "lasso": finishLasso(d, e); break;
+  }
+  view.invalidate();
+}
+function commitFrom(L0) {
+  const next = S.layout;
+  S.layout = L0;
+  if (next !== L0) commit(next); else view.setLayout(L0);
+}
+function finishBox(d) {
+  let [a, b] = [d.a, d.b];
+  if (Math.hypot(b[0] - a[0], b[1] - a[1]) * view.scale < 8) {
+    // a tap: default-size shape centered on it (touch friendly)
+    const s = d.tool === "matrix" ? 320 : 240;
+    a = [a[0] - s / 2, a[1] - s / 2]; b = [a[0] + s, a[1] + (d.tool === "arch" ? s * 1.3 : s)];
+  }
+  const x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]), x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+  const R = v => v.map(q => [round1(q[0]), round1(q[1])]);
+  if (d.tool === "matrix") {
+    const [cols, rows] = S.prefs.matrix;
+    newRun({ name: `Matrix ${S.layout.runs.length + 1}`, shape: "matrix", count: cols * rows, bulbSize: Math.max(2, Math.round(Math.min((x1 - x0) / cols, (y1 - y0) / rows) * 0.6)), matrix: { x: x0, y: y0, w: x1 - x0, h: y1 - y0, cols, rows, serpentine: true, origin: "tl" } });
+    return;
+  }
+  let pts, closed = true, name;
+  if (d.tool === "rect") { pts = M.rectPoints(x0, y0, x1, y1); name = "Frame"; }
+  else if (d.tool === "arch") { pts = M.archPoints(x0, y0, x1, y1, 24); closed = false; name = "Arch"; }
+  else if (d.tool === "circle") { pts = M.ellipsePoints((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 48); name = "Circle"; }
+  else { pts = M.polygonPoints((x0 + x1) / 2, (y0 + y1) / 2, Math.min(x1 - x0, y1 - y0) / 2, S.prefs.polySides); name = "Polygon"; }
+  pts = R(pts);
+  newRun({ name: `${name} ${S.layout.runs.length + 1}`, points: pts, closed, count: M.suggestCount(pts, closed, SPACING) });
+}
+function finishLasso(d, e) {
+  const g = geom();
+  const small = Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 6 && d.pts.length < 6;
+  let hit;
+  if (small) {
+    const i = M.hitBulb(g, d.pts[0][0], d.pts[0][1], tol(isTouch(e) ? 16 : 10));
+    if (i < 0) { if (!d.shift) S.sel.clear(); renderPanel(); return; }
+    if (S.sel.has(i)) S.sel.delete(i); else S.sel.add(i);
+  } else {
+    hit = M.bulbsInPolygon(g, d.pts);
+    if (d.alt) hit.forEach(i => S.sel.delete(i));
+    else { if (!d.shift) S.sel.clear(); hit.forEach(i => S.sel.add(i)); }
+  }
+  if (S.prefs.tab !== "sections") setTab("sections");
+  renderPanel();
+}
+
+function onDbl(e) {
+  if (!S.layout) return;
+  const p = pt(e);
+  if (S.tool === "path" && S.draft) {
+    // the two clicks of a double-click each added a point: drop the duplicate
+    const pts = S.draft.points;
+    while (pts.length > 2 && Math.hypot(pts[pts.length - 1][0] - pts[pts.length - 2][0], pts[pts.length - 1][1] - pts[pts.length - 2][1]) < tol(6)) pts.pop();
+    finishPath(); return;
+  }
+  if (S.tool !== "select") return;
+  const r = selRun();
+  if (!r || r.shape !== "path" || r.bulbs) return;
+  const v = M.hitVertex(r.points, p[0], p[1], tol(8));
+  if (v >= 0 && r.points.length > 2) { commit(M.updateRun(S.layout, r.id, M.deletePoint(r, v))); S.vertex = -1; return; }
+  const edge = M.nearestEdge(r.points, r.closed, p[0], p[1]);
+  if (edge && edge.d <= tol(10)) { commit(M.updateRun(S.layout, r.id, M.insertPoint(r, edge.index, [round1(edge.x), round1(edge.y)]))); S.vertex = edge.index + 1; renderPanel(); }
+}
+
+// ------------------------------------------------------------ overlay drawing
+function drawOverlay(ctx, v) {
+  const L = S.layout;
+  if (!L) return;
+  const sc = v.scale, T = (x, y) => v.toScreen(x, y);
+  const accent = "#6aa8ff";
+  // start markers: LED 0 of each run (where the data wire comes in)
+  if (S.mode === "design") for (const r of L.runs) drawStart(ctx, v, r, r.id === S.runId);
+  // hovered run
+  if (S.hoverRun >= 0 && S.tool === "select" && !S.drag) { const r = L.runs[S.hoverRun]; if (r && r.id !== S.runId) strokeRun(ctx, v, r, "#8bbcff66", 1.5); }
+  // selected run: path, handles
+  const r = selRun();
+  if (r && (S.mode === "design" || S.tool === "select")) {
+    strokeRun(ctx, v, r, accent, 1.5);
+    if (S.tool === "select") {
+      if (r.shape === "matrix") { const m = r.matrix; for (const c of [[m.x, m.y], [m.x + m.w, m.y], [m.x + m.w, m.y + m.h], [m.x, m.y + m.h]]) handle(ctx, ...T(...c), false); }
+      else if (r.bulbs) r.bulbs.forEach(b => handle(ctx, ...T(...b), false, 3));
+      else {
+        midHandles(r).forEach(m => { if (Number.isFinite(m[0])) plus(ctx, ...T(...m)); });
+        r.points.forEach((p, i) => handle(ctx, ...T(...p), i === S.vertex));
+      }
+    }
+  }
+  // hidden bulbs (skip tool or the selected run)
+  if (S.tool === "skip" || (r && r.skip.length && S.mode === "design")) {
+    ctx.strokeStyle = "#ef5b6bcc"; ctx.lineWidth = 1.2;
+    for (const run of S.tool === "skip" ? L.runs : [r]) {
+      if (!run.skip.length) continue;
+      const pos = M.runPositions(run, { includeSkipped: true }), rad = Math.max(2.5, run.bulbSize * sc * 0.5);
+      ctx.beginPath();
+      for (const k of run.skip) {
+        const [x, y] = T(pos[k * 2], pos[k * 2 + 1]);
+        if (!Number.isFinite(x)) continue;
+        ctx.moveTo(x + rad, y); ctx.arc(x, y, rad, 0, 6.2832);
+        const q = rad * 0.6; ctx.moveTo(x - q, y - q); ctx.lineTo(x + q, y + q); ctx.moveTo(x + q, y - q); ctx.lineTo(x - q, y + q);
+      }
+      ctx.stroke();
+    }
+  }
+  // bulb selection (sections)
+  if (S.sel.size) {
+    const g = geom();
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const i of S.sel) {
+      if (i >= g.n) continue;
+      const [x, y] = T(g.x[i], g.y[i]), rad = Math.max(3, g.size[i] * sc * 0.5) + 2.5;
+      ctx.moveTo(x + rad, y); ctx.arc(x, y, rad, 0, 6.2832);
+    }
+    ctx.stroke();
+  }
+  // identify target
+  if (S.ident?.led != null) {
+    for (const [x0, y0] of M.ledPositions(L, S.ident.cid, S.ident.led, geom())) {
+      const [x, y] = T(x0, y0);
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2;
+      ctx.strokeRect(x - 12, y - 12, 24, 24);
+      ctx.fillStyle = "#0b0e14e6"; ctx.font = "600 11px system-ui"; const t = `LED ${S.ident.led}`, w = ctx.measureText(t).width + 12;
+      ctx.fillRect(x - w / 2, y - 36, w, 18); ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(t, x, y - 27);
+    }
+  }
+  // hover target for bulb tools
+  if (S.hover && !S.drag && (S.tool === "identify" || S.tool === "lasso")) {
+    const i = M.hitBulb(geom(), S.hover[0], S.hover[1], tol(10));
+    if (i >= 0) { const g = geom(), [x, y] = T(g.x[i], g.y[i]), rad = Math.max(3, g.size[i] * sc * 0.5) + 4; ctx.strokeStyle = accent; ctx.lineWidth = 1.5; ctx.strokeRect(x - rad, y - rad, rad * 2, rad * 2); tooltip(ctx, x, y - rad - 6, `${ctrlName(g.controllers[g.ctrl[i]])} · LED ${g.led[i]}`); }
+  }
+  if (S.hover && !S.drag && S.tool === "skip") {
+    const hit = hitAnyBulb(S.hover, tol(10));
+    if (hit) { const pos = M.runPositions(hit.run, { includeSkipped: true }), [x, y] = T(pos[hit.k * 2], pos[hit.k * 2 + 1]); tooltip(ctx, x, y - 12, `${hit.run.skip.includes(hit.k) ? "Show" : "Hide"} LED ${hit.run.start + hit.k}`); }
+  }
+  // drawing previews
+  ctx.setLineDash([]);
+  const d = S.drag;
+  if (S.draft) {
+    const pts = S.draft.points.slice();
+    if (d?.kind === "pathpress" && d.free) pts.push(...d.free.slice(1));
+    else if (S.hover && !d) pts.push(snap(S.hover, lastKeyEvent, pts[pts.length - 1]));
+    ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = T(...p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); ctx.setLineDash([]);
+    S.draft.points.forEach((p, i) => handle(ctx, ...T(...p), i === 0 && S.draft.points.length >= 3));
+    if (S.hover && S.draft.points.length >= 3) {
+      const [fx, fy] = T(...S.draft.points[0]), [hx, hy] = T(...S.hover);
+      if (Math.hypot(fx - hx, fy - hy) < 12) { ctx.strokeStyle = "#4cc38a"; ctx.lineWidth = 2; ctx.strokeRect(fx - 9, fy - 9, 18, 18); tooltip(ctx, fx, fy - 14, "Close shape"); }
+    }
+    const len = M.pathLength(pts, false);
+    if (S.hover) { const [hx, hy] = T(...pts[pts.length - 1]); tooltip(ctx, hx + 40, hy + 26, `${S.draft.points.length} pts · ≈${M.suggestCount(pts, false, SPACING)} LEDs`); void len; }
+  }
+  if (d?.kind === "line") {
+    ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    const [ax, ay] = T(...d.a), [bx, by] = T(...d.b);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+    const ang = Math.round((Math.atan2(-(d.b[1] - d.a[1]), d.b[0] - d.a[0]) * 180) / Math.PI);
+    tooltip(ctx, bx, by - 14, `${Math.round(Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]))} · ${ang}°`);
+  }
+  if (d?.kind === "box") {
+    const x0 = Math.min(d.a[0], d.b[0]), y0 = Math.min(d.a[1], d.b[1]), x1 = Math.max(d.a[0], d.b[0]), y1 = Math.max(d.a[1], d.b[1]);
+    let pts;
+    if (d.tool === "rect" || d.tool === "matrix") pts = M.rectPoints(x0, y0, x1, y1);
+    else if (d.tool === "arch") pts = M.archPoints(x0, y0, x1, y1, 24);
+    else if (d.tool === "circle") pts = M.ellipsePoints((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 48);
+    else pts = M.polygonPoints((x0 + x1) / 2, (y0 + y1) / 2, Math.min(x1 - x0, y1 - y0) / 2, S.prefs.polySides);
+    ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = T(...p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    if (d.tool !== "arch") ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+    if (d.tool === "matrix") {
+      const [cols, rows] = S.prefs.matrix; ctx.fillStyle = "#6aa8ff55";
+      for (let cy = 0; cy < rows; cy++) for (let cx = 0; cx < cols; cx++) { const [x, y] = T(x0 + (cx + 0.5) * (x1 - x0) / cols, y0 + (cy + 0.5) * (y1 - y0) / rows); ctx.fillRect(x - 1.5, y - 1.5, 3, 3); }
+    }
+    const [bx, by] = T(x1, y1); tooltip(ctx, bx, by + 22, `${Math.round(x1 - x0)} × ${Math.round(y1 - y0)}`);
+  }
+  if (d?.kind === "lasso" && d.pts.length > 1) {
+    ctx.strokeStyle = "#ffffffcc"; ctx.fillStyle = "#6aa8ff1a"; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); d.pts.forEach((p, i) => { const [x, y] = T(...p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+  }
+  // unlocked background frame
+  const bg = L.background;
+  if (bg && !bg.locked && S.tool === "select" && S.mode === "design") {
+    const [x0, y0] = T(bg.x, bg.y), [x1, y1] = T(bg.x + bg.w, bg.y + bg.h);
+    ctx.strokeStyle = "#f0b44c"; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0); ctx.setLineDash([]);
+    ctx.fillStyle = "#f0b44c"; ctx.fillRect(x1 - 6, y1 - 6, 12, 12);
+  }
+}
+let lastKeyEvent = null;
+function strokeRun(ctx, v, r, color, w) {
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineJoin = "round";
+  if (r.shape === "matrix") { const m = r.matrix, [x0, y0] = v.toScreen(m.x, m.y); ctx.strokeRect(x0, y0, m.w * v.scale, m.h * v.scale); return; }
+  const pts = r.bulbs || r.points;
+  if (pts.length < 2) return;
+  ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = v.toScreen(...p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  if (r.closed && !r.bulbs) ctx.closePath();
+  ctx.stroke();
+}
+function drawStart(ctx, v, r, selected) {
+  if (!r.count) return;
+  const p = M.runPositions(r, { includeSkipped: true });
+  const x0 = p[0], y0 = p[1];
+  if (!Number.isFinite(x0)) return;
+  const [x, y] = v.toScreen(x0, y0);
+  // direction toward LED 1
+  let ang = 0;
+  if (r.count > 1 && Number.isFinite(p[2])) { const [x1, y1] = v.toScreen(p[2], p[3]); ang = Math.atan2(y1 - y, x1 - x); }
+  const rad = Math.max(4, r.bulbSize * v.scale * 0.5) + 5;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+  ctx.fillStyle = selected ? "#6aa8ff" : "#6aa8ff99";
+  ctx.beginPath(); ctx.moveTo(-rad - 7, -5); ctx.lineTo(-rad, 0); ctx.lineTo(-rad - 7, 5); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function handle(ctx, x, y, active, s = 4) {
+  ctx.fillStyle = active ? "#6aa8ff" : "#0c0e13"; ctx.strokeStyle = active ? "#ffffff" : "#6aa8ff"; ctx.lineWidth = 1.5;
+  ctx.fillRect(x - s, y - s, s * 2, s * 2); ctx.strokeRect(x - s + 0.5, y - s + 0.5, s * 2 - 1, s * 2 - 1);
+}
+function plus(ctx, x, y) {
+  ctx.fillStyle = "#0c0e13cc"; ctx.fillRect(x - 5, y - 5, 10, 10);
+  ctx.fillStyle = "#6aa8ffcc"; ctx.fillRect(x - 3, y - 0.75, 6, 1.5); ctx.fillRect(x - 0.75, y - 3, 1.5, 6);
+}
+function tooltip(ctx, x, y, text) {
+  ctx.font = "600 11px system-ui, sans-serif";
+  const w = ctx.measureText(text).width + 12;
+  const bx = Math.max(4, Math.min(view.w - w - 4, x - w / 2)), by = Math.max(4, y - 18);
+  ctx.fillStyle = "#0a0c10ee"; ctx.fillRect(bx, by, w, 20);
+  ctx.strokeStyle = "#39414f"; ctx.lineWidth = 1; ctx.strokeRect(bx + 0.5, by + 0.5, w - 1, 19);
+  ctx.fillStyle = "#e8ebf1"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillText(text, bx + 6, by + 10.5);
+}
+
+// ------------------------------------------------------------ panel
+function setTab(tab) {
+  S.prefs.tab = tab; savePrefs();
+  for (const t of ["runs", "sections", "layout"]) {
+    $(`#tab-${t}`).setAttribute("aria-selected", String(t === tab));
+    $(`#tab-${t}`).tabIndex = t === tab ? 0 : -1;
+    $(`#pane-${t}`).hidden = t !== tab;
+  }
+  rebuildDesignColors(); view?.invalidate();
+  renderPanel();
+}
+function renderAll() { renderLayoutSelect(); renderPanel(); renderUndo(); renderEmpty(); renderHint(); renderModebar(); }
+function renderPanel() {
+  if (!S.layout) { $("#runList").innerHTML = ""; $("#runProps").innerHTML = ""; $("#sectionsPane").innerHTML = ""; $("#layoutPane").innerHTML = ""; return; }
+  const sc = S.layout.sections.length; $("#secCount").textContent = sc || ""; $("#secCount").hidden = !sc;
+  if (S.prefs.tab === "runs") { renderRunList(); renderRunProps(); }
+  else if (S.prefs.tab === "sections") renderSections();
+  else renderLayoutPane();
+}
+
+function renderLayoutSelect() {
+  const sel = $("#layoutSel");
+  const cur = S.layout?.id;
+  sel.innerHTML = "";
+  for (const l of S.list) sel.append(h("option", { value: l.id }, l.id === cur ? S.layout.name : l.name));
+  if (!S.list.length) sel.append(h("option", { value: "" }, "No layouts yet"));
+  sel.value = cur || "";
+  sel.disabled = !S.list.length;
+}
+
+function renderEmpty() {
+  const e = $("#empty");
+  if (S.layout) { e.hidden = true; return; }
+  e.hidden = false;
+  e.innerHTML = "";
+  const card = h("div", { class: "lp-empty-card" });
+  card.innerHTML = `<div class="lp-hero" aria-hidden="true">${["#ff5a5a", "#ffb84d", "#ffe26a", "#5cf08d", "#4fd1ff", "#6a8bff", "#c46bff"].map(c => `<i style="--c:${c}"></i>`).join("")}</div>
+    <h2>Draw your lights</h2><p>Trace a roofline, a tree, a window or a matrix, place the bulbs, and map them to your controllers.</p>`;
+  const grid = h("div", { class: "lp-templates" });
+  for (const t of [...TEMPLATES, BLANK]) {
+    const b = h("button", { class: "lp-tpl", type: "button", html: `${templateSvg(t)}<b>${esc(t.name)}</b><span>${esc(t.hint)}</span>` });
+    b.onclick = () => openNewDialog(t.id);
+    grid.append(b);
+  }
+  card.append(grid);
+  e.append(card);
+}
+
+function field(label, input, hint) {
+  const id = input.id || (input.id = "f" + Math.random().toString(36).slice(2, 8));
+  const f = h("div", { class: "field" }, h("label", { class: "field-label", for: id }, label), input);
+  if (hint) f.append(h("div", { class: "field-hint" }, hint));
+  return f;
+}
+function numInput(value, { min = 0, max = 99999, step = 1, onInput, onChange } = {}) {
+  const i = h("input", { type: "number", class: "input tnum", value: String(value), min: String(min), max: String(max), step: String(step), inputmode: "numeric" });
+  if (onInput) i.addEventListener("input", () => { if (i.value !== "" && i.checkValidity()) onInput(+i.value); });
+  if (onChange) i.addEventListener("change", () => onChange(+i.value));
+  return i;
+}
+function switchRow(label, checked, onChange, sub) {
+  const id = "s" + Math.random().toString(36).slice(2, 8);
+  const sw = h("input", { type: "checkbox", class: "switch", role: "switch", id, checked: !!checked });
+  sw.onchange = () => onChange(sw.checked);
+  return h("label", { class: "lp-switchrow", for: id }, h("span", {}, label, sub ? h("small", {}, sub) : null), sw);
+}
+function ctrlSelect(value, onChange, { allowNone = true } = {}) {
+  const s = h("select", { class: "select" });
+  if (allowNone || !S.controllers.length) s.append(h("option", { value: "" }, S.controllers.length ? "— none —" : "No controllers (add one in Settings)"));
+  for (const c of S.controllers) s.append(h("option", { value: c.id }, c.name));
+  if (value && !ctrl(value)) s.append(h("option", { value }, "Removed controller"));
+  s.value = value || "";
+  s.onchange = () => onChange(s.value);
+  return s;
+}
+
+function renderRunList() {
+  const box = $("#runList");
+  const L = S.layout;
+  box.innerHTML = "";
+  const head = h("div", { class: "lp-h" }, h("span", { class: "px-label" }, `Runs · ${L.runs.length}`));
+  const add = h("button", { class: "btn btn-xs btn-subtle", type: "button", html: `${icon("plus")} Shape` });
+  add.onclick = () => { setTab("layout"); setTimeout(() => $("#addShapes")?.scrollIntoView({ block: "nearest" }), 30); };
+  head.append(add);
+  box.append(head);
+  if (!L.runs.length) {
+    box.append(h("p", { class: "dim small" }, "Nothing drawn yet. Pick a tool on the left (or add a shape) and draw where your lights are."));
+    return;
+  }
+  L.runs.forEach(r => {
+    const c = ctrl(r.controllerId);
+    const b = h("button", { class: "lp-run", type: "button", "aria-current": String(r.id === S.runId), style: `--c:${c?.color || "#5d6574"}` });
+    b.innerHTML = `<i class="lp-run-dot"></i><span class="lp-run-name">${esc(r.name)}</span><span class="lp-run-meta">${r.count ? `${r.start}–${r.start + r.count - 1}` : "0 LEDs"} · ${esc(c?.name || "—")}</span>`;
+    b.onclick = () => { select(r.id === S.runId ? null : r.id); };
+    b.ondblclick = () => { const p = M.layoutBounds({ ...L, runs: [r], background: null }); void p; view.fit(); };
+    box.append(b);
+  });
+}
+
+function renderRunProps() {
+  const box = $("#runProps");
+  const r = selRun();
+  box.innerHTML = "";
+  if (!r) {
+    if (S.layout.runs.length) box.append(h("p", { class: "dim small" }, "Select a run on the drawing or in the list to edit it."));
+    return;
+  }
+  const up = (patch, key) => commit(M.updateRun(S.layout, r.id, patch), key ? `${r.id}:${key}` : null);
+  box.append(h("div", { class: "lp-divider" }));
+  const name = h("input", { class: "input", type: "text", value: r.name, maxlength: "80", autocomplete: "off" });
+  name.addEventListener("input", () => up({ name: name.value || r.name }, "name"));
+  box.append(field("Name", name));
+  const cs = ctrlSelect(r.controllerId, v => { S.prefs.lastCtrl = v; savePrefs(); up({ controllerId: v }); });
+  box.append(field("Controller", cs));
+  const g2 = h("div", { class: "lp-grid2" });
+  const start = numInput(r.start, { min: 0, max: 65535, onInput: v => up({ start: v }, "start") });
+  const count = numInput(r.count, { min: 0, max: M.MAX_LEDS_PER_RUN, onInput: v => up({ count: v }, "count") });
+  g2.append(field("First LED", start), field("LED count", count));
+  box.append(g2);
+  // summary
+  const len = r.shape === "path" && !r.bulbs ? M.pathLength(r.points, r.closed) : 0;
+  const sum = h("div", { class: "lp-summary" });
+  const ledN = ledCountOf(r.controllerId);
+  sum.innerHTML = r.count
+    ? `LEDs <b>${r.start}–${r.start + r.count - 1}</b> on <b>${esc(ctrlName(r.controllerId))}</b>${ledN ? ` <span class="${r.start + r.count > ledN ? "warn" : ""}">(${ledN} configured)</span>` : ""}${len && r.count > 1 ? ` · ${(len / (r.closed ? r.count : r.count - 1)).toFixed(1)} apart` : ""}${r.skip.length ? ` · <b>${r.skip.length}</b> hidden` : ""}`
+    : "No LEDs in this run.";
+  box.append(sum);
+  const nf = M.nextFreeIndex({ ...S.layout, runs: S.layout.runs.filter(x => x.id !== r.id) }, r.controllerId);
+  if (nf !== r.start) {
+    const b = h("button", { class: "btn btn-xs btn-ghost", type: "button" }, `Start after the other runs (${nf})`);
+    b.onclick = () => up({ start: nf });
+    box.append(b);
+  }
+  box.append(switchRow("Reverse", r.reverse, v => up({ reverse: v }), "LED 0 at the other end"));
+  if (r.shape === "path" && !r.bulbs) box.append(switchRow("Closed shape", r.closed, v => up({ closed: v }), "Last point connects to the first"));
+  // bulb size
+  const sz = h("input", { type: "range", class: "slider", min: "2", max: "48", step: "1", value: String(Math.round(r.bulbSize)), "aria-label": "Bulb size" });
+  const out = h("output", {}, String(Math.round(r.bulbSize)));
+  sz.addEventListener("input", () => { out.textContent = sz.value; up({ bulbSize: +sz.value }, "size"); });
+  box.append(h("div", { class: "field" }, h("span", { class: "field-label" }, "Bulb size"), h("div", { class: "lp-range-row" }, sz, out)));
+  sz.style.setProperty("--fill", ((r.bulbSize - 2) / 46) * 100 + "%");
+  if (r.shape === "matrix") {
+    const m = r.matrix, upm = (p, k) => up({ matrix: { ...m, ...p } }, k);
+    const g3 = h("div", { class: "lp-grid2" });
+    g3.append(field("Columns", numInput(m.cols, { min: 1, max: 512, onInput: v => up({ matrix: { ...m, cols: v }, count: v * m.rows }, "cols") })),
+      field("Rows", numInput(m.rows, { min: 1, max: 512, onInput: v => up({ matrix: { ...m, rows: v }, count: v * m.cols }, "rows") })));
+    box.append(g3);
+    box.append(switchRow("Serpentine", m.serpentine, v => upm({ serpentine: v }), "Every other row runs backwards"));
+    box.append(switchRow("Vertical", m.vertical, v => upm({ vertical: v }), "Wired in columns"));
+    const og = h("div", { class: "lp-origin", role: "radiogroup", "aria-label": "First LED corner" });
+    for (const [o, label] of [["tl", "Top left"], ["tr", "Top right"], ["bl", "Bottom left"], ["br", "Bottom right"]]) {
+      const b = h("button", { type: "button", "aria-pressed": String(m.origin === o), "aria-label": label, title: label, html: "<i></i>" });
+      b.onclick = () => upm({ origin: o });
+      og.append(b);
+    }
+    box.append(h("div", { class: "lp-switchrow" }, h("span", {}, "First LED", h("small", {}, "Corner where the data wire enters")), og));
+  }
+  if (r.shape === "path") {
+    if (r.bulbs) {
+      box.append(h("div", { class: "lp-summary", html: `<b>${r.bulbs.length}</b> bulbs placed by hand. Drag them to adjust; the <b>Place bulbs</b> tool adds more.` }));
+      if (r.bulbs.length >= 2) {
+        const b = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Back to even spacing");
+        b.onclick = () => up({ points: r.bulbs, bulbs: null, closed: false });
+        box.append(b);
+      }
+    } else if (r.points.length) {
+      const b = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Adjust bulbs one by one");
+      b.title = "Freezes the current positions so each bulb can be dragged";
+      b.onclick = () => up(M.runToExplicitBulbs(r));
+      const fitb = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Count from length");
+      fitb.title = `About ${SPACING} units apart`;
+      fitb.onclick = () => up({ count: M.suggestCount(r.points, r.closed, SPACING) });
+      box.append(h("div", { class: "lp-actions" }, fitb, b));
+    }
+  }
+  if (r.skip.length) {
+    const b = h("button", { class: "btn btn-sm btn-ghost", type: "button" }, `Show ${r.skip.length} hidden LED${r.skip.length > 1 ? "s" : ""}`);
+    b.onclick = () => up({ skip: [] });
+    box.append(b);
+  }
+  if (S.vertex >= 0 && r.shape === "path" && !r.bulbs && r.points.length > 2) {
+    const b = h("button", { class: "btn btn-sm btn-ghost", type: "button" }, `Delete point ${S.vertex + 1}`);
+    b.onclick = () => { up(M.deletePoint(r, S.vertex)); S.vertex = -1; };
+    box.append(b);
+  }
+  box.append(h("div", { class: "lp-divider" }));
+  const acts = h("div", { class: "lp-actions" });
+  const mk = (label, fn, cls = "btn-subtle") => { const b = h("button", { class: `btn btn-sm ${cls}`, type: "button" }, label); b.onclick = fn; acts.append(b); };
+  mk("Duplicate", () => { const d = M.duplicateRun(S.layout, r.id, 24, 24); commit(d.layout); select(d.run.id); });
+  mk("↑", () => commit(M.moveRunOrder(S.layout, r.id, -1)));
+  mk("↓", () => commit(M.moveRunOrder(S.layout, r.id, 1)));
+  mk("Delete", () => deleteRun(r.id), "btn-danger");
+  acts.children[1].setAttribute("aria-label", "Move up"); acts.children[2].setAttribute("aria-label", "Move down");
+  box.append(acts);
+}
+function deleteRun(id) {
+  const r = S.layout.runs.find(x => x.id === id); if (!r) return;
+  commit(M.removeRun(S.layout, id)); select(null);
+  toast(`Deleted “${r.name}”`, { action: { label: "Undo", onClick: undo } });
+}
+
+// sections ----------------------------------------------------------
+function renderSections() {
+  const box = $("#sectionsPane");
+  const L = S.layout, g = geom();
+  box.innerHTML = "";
+  const wrap = h("div", { class: "stack" });
+  // selection card
+  if (S.sel.size) {
+    const groups = M.bulbsToRanges(g, [...S.sel]);
+    const card = h("div", { class: "lp-sel-card" });
+    card.append(h("div", { html: `<b>${S.sel.size}</b> bulb${S.sel.size > 1 ? "s" : ""} selected <span class="dim small">· ${groups.map(x => `${esc(ctrlName(x.controllerId))}: ${M.formatRanges(x.ranges)}`).join(" · ")}</span>` }));
+    const acts = h("div", { class: "lp-actions" });
+    const nb = h("button", { class: "btn btn-sm btn-primary", type: "button" }, "New section");
+    nb.onclick = () => {
+      let layout = S.layout;
+      const n = layout.sections.length;
+      groups.forEach((x, k) => { layout = M.addSection(layout, { name: `Section ${n + k + 1}${groups.length > 1 ? ` (${ctrlName(x.controllerId)})` : ""}`, controllerId: x.controllerId, ranges: x.ranges, color: M.SECTION_COLORS[(n + k) % M.SECTION_COLORS.length] }).layout; });
+      S.sel.clear(); commit(layout);
+    };
+    acts.append(nb);
+    const same = L.sections.filter(s => groups.length === 1 && s.controllerId === groups[0].controllerId);
+    if (same.length) {
+      const sel = h("select", { class: "select select-sm", "aria-label": "Add to section" }, h("option", { value: "" }, "Add to…"), ...same.map(s => h("option", { value: s.id }, s.name)));
+      sel.onchange = () => { const s = L.sections.find(x => x.id === sel.value); if (!s) return; commit(M.updateSection(L, s.id, { ranges: M.mergeRanges([...s.ranges, ...groups[0].ranges]) })); S.sel.clear(); renderPanel(); view.invalidate(); };
+      acts.append(sel);
+    }
+    const rm = L.sections.filter(s => groups.some(x => x.controllerId === s.controllerId));
+    if (rm.length) {
+      const b = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Remove from sections");
+      b.onclick = () => {
+        let layout = S.layout;
+        for (const s of rm) {
+          const leds = new Set(groups.filter(x => x.controllerId === s.controllerId).flatMap(x => M.rangesToLeds(x.ranges)));
+          layout = M.updateSection(layout, s.id, { ranges: M.ledsToRanges(M.rangesToLeds(s.ranges).filter(v => !leds.has(v))) });
+        }
+        commit(layout); S.sel.clear(); renderPanel(); view.invalidate();
+      };
+      acts.append(b);
+    }
+    const clr = h("button", { class: "btn btn-sm btn-ghost", type: "button" }, "Clear");
+    clr.onclick = () => { S.sel.clear(); renderPanel(); view.invalidate(); };
+    acts.append(clr);
+    card.append(acts);
+    wrap.append(card);
+  } else {
+    const p = h("p", { class: "dim small", html: `Sections are named parts of your lights (e.g. “Left gable”, “Garage”). Select bulbs with the <b>lasso</b> ${icon("lasso")} or type LED ranges. They can become WLED segments.` });
+    wrap.append(p);
+  }
+  const head = h("div", { class: "lp-h" }, h("span", { class: "px-label" }, `Sections · ${L.sections.length}`));
+  const add = h("button", { class: "btn btn-xs btn-subtle", type: "button", html: `${icon("plus")} Add` });
+  add.onclick = () => {
+    const cid = selRun()?.controllerId || L.runs[0]?.controllerId || S.controllers[0]?.id || "";
+    commit(M.addSection(L, { name: `Section ${L.sections.length + 1}`, controllerId: cid, ranges: [], color: M.SECTION_COLORS[L.sections.length % M.SECTION_COLORS.length] }).layout);
+    setTimeout(() => box.querySelector(".lp-sec:last-of-type input[data-ranges]")?.focus(), 30);
+  };
+  if (S.tool !== "lasso") {
+    const lb = h("button", { class: "btn btn-xs btn-ghost", type: "button", html: `${icon("lasso")} Lasso` });
+    lb.onclick = () => setTool("lasso");
+    head.append(lb);
+  }
+  head.append(add);
+  wrap.append(head);
+  for (const s of L.sections) wrap.append(sectionCard(s));
+  // apply to controllers
+  const cids = [...new Set(L.sections.map(s => s.controllerId).filter(Boolean))];
+  if (cids.length) {
+    const ap = h("div", { class: "lp-apply" }, h("span", { class: "px-label" }, "Apply as WLED segments"));
+    for (const cid of cids) {
+      const b = h("button", { class: "btn btn-sm btn-subtle", type: "button", html: `${icon("send")} <span>${esc(ctrlName(cid))}</span>` });
+      b.onclick = () => applySections(cid);
+      ap.append(b);
+    }
+    ap.append(h("p", { class: "dim xs" }, "Replaces the controller's segments with one segment per section range."));
+    wrap.append(ap);
+  }
+  box.append(wrap);
+}
+function sectionCard(s) {
+  const L = S.layout;
+  const up = (p, key) => commit(M.updateSection(S.layout, s.id, p), key ? `${s.id}:${key}` : null);
+  const card = h("div", { class: "lp-sec" });
+  const col = h("input", { type: "color", value: s.color, "aria-label": "Section color" });
+  col.addEventListener("input", () => up({ color: col.value }, "color"));
+  const name = h("input", { class: "input input-sm", type: "text", value: s.name, maxlength: "80", "aria-label": "Section name" });
+  name.addEventListener("change", () => up({ name: name.value.trim() || s.name }));
+  const showB = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": "Select its bulbs", "data-tip": "Select bulbs", html: icon("eye") });
+  showB.onclick = () => { S.sel = new Set(M.sectionBulbs(geom(), s)); renderPanel(); view.invalidate(); };
+  const del = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": `Delete ${s.name}`, html: icon("trash") });
+  del.onclick = () => { commit(M.removeSection(S.layout, s.id)); toast(`Deleted “${s.name}”`, { action: { label: "Undo", onClick: undo } }); };
+  card.append(h("div", { class: "lp-sec-head" }, col, name, showB, del));
+  const rng = h("input", { class: "input input-sm tnum", type: "text", value: M.formatRanges(s.ranges), placeholder: "e.g. 0-49, 60-79", "aria-label": "LED ranges", "data-ranges": "" });
+  rng.addEventListener("change", () => {
+    try { up({ ranges: M.parseRanges(rng.value) }); rng.removeAttribute("aria-invalid"); }
+    catch (e) { rng.setAttribute("aria-invalid", "true"); toast(e.message, { kind: "warn" }); }
+  });
+  const cs = ctrlSelect(s.controllerId, v => up({ controllerId: v }));
+  cs.classList.add("select-sm");
+  const g2 = h("div", { class: "lp-grid2" }, rng, cs);
+  card.append(g2);
+  const n = M.rangesCount(s.ranges), shown = M.sectionBulbs(geom(), s).length;
+  card.append(h("div", { class: "lp-sec-meta" }, `${n} LED${n === 1 ? "" : "s"}`, shown !== n ? h("span", { class: "warn" }, `· ${n - shown} not on the drawing`) : null));
+  void L;
+  return card;
+}
+
+async function applySections(cid) {
+  const d = $("#applyDlg"), body = $("#applyBody");
+  body.innerHTML = `<p class="dim">Reading ${esc(ctrlName(cid))}…</p>`;
+  openDialog(d);
+  let st = null, info = null;
+  try { const j = await api(`/c/${encodeURIComponent(cid)}/json`); st = j.state; info = j.info; }
+  catch (e) { body.innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>Can't reach ${esc(ctrlName(cid))}: ${esc(e.message)}</div></div>`; $("#applyGo").disabled = true; return; }
+  const res = M.sectionsToSegments(S.layout, cid, { maxseg: info?.leds?.maxseg || 32, ledCount: info?.leds?.count || Infinity, existing: st?.seg?.length || 0 });
+  $("#applyGo").disabled = !res.segments.length;
+  body.innerHTML = `<p class="text-2">${esc(ctrlName(cid))} currently has <b>${st?.seg?.length || 0}</b> segment(s). They'll be replaced by these <b>${res.segments.length}</b>:</p>
+    <div class="lp-seglist">${res.segments.map(s => `<span>#${s.id}</span><b>${esc(s.name)}</b><span>${s.start}–${s.stop - 1}</span>`).join("")}</div>
+    ${res.warnings.length ? `<div class="callout callout-warn" style="margin-top:12px">${icon("warning")}<div>${res.warnings.map(esc).join("<br>")}</div></div>` : ""}
+    <p class="dim small" style="margin-top:12px">Effects and colors of new segments start at WLED's defaults. Save a preset on the controller afterwards to keep them.</p>`;
+  $("#applyGo").onclick = async () => {
+    $("#applyGo").setAttribute("aria-busy", "true");
+    try {
+      await api(`/c/${encodeURIComponent(cid)}/json/state`, { method: "POST", body: { seg: res.seg } });
+      closeDialog(d); toast(`${res.segments.length} segments applied to ${ctrlName(cid)}`, { kind: "success" });
+    } catch (e) { toast(`Couldn't apply: ${e.message}`, { kind: "error" }); }
+    finally { $("#applyGo").removeAttribute("aria-busy"); }
+  };
+}
+
+// layout pane -------------------------------------------------------
+function renderLayoutPane() {
+  const box = $("#layoutPane"), L = S.layout;
+  box.innerHTML = "";
+  const st = M.layoutStats(L);
+  const name = h("input", { class: "input", type: "text", value: L.name, maxlength: "80" });
+  name.addEventListener("change", () => { if (name.value.trim()) commit({ ...S.layout, name: name.value.trim() }); });
+  box.append(field("Name", name));
+  box.append(h("div", { class: "lp-summary", html: `<b>${st.runs}</b> run${st.runs === 1 ? "" : "s"} · <b>${st.leds}</b> LEDs · <b>${M.layoutControllers(L).length}</b> controller(s) · <b>${st.sections}</b> section(s)` }));
+  const warns = M.validateLayout(L, { controllers: S.controllers.length ? S.controllers : null });
+  if (warns.length) {
+    const w = h("div", { class: "lp-warn" });
+    for (const x of warns.slice(0, 6)) w.append(h("div", { html: `${icon("warning")}<span>${esc(x.msg)}</span>` }));
+    box.append(w);
+  }
+  // background photo
+  box.append(h("div", { class: "lp-divider" }), h("span", { class: "px-label" }, "Photo to trace"));
+  const bg = L.background;
+  const acts = h("div", { class: "lp-actions" });
+  const imp = h("button", { class: "btn btn-sm btn-subtle", type: "button", html: `${icon("image")} ${bg ? "Replace photo" : "Import photo"}` });
+  imp.onclick = () => $("#photoInput").click();
+  acts.append(imp);
+  if (bg) {
+    const rm = h("button", { class: "btn btn-sm btn-ghost", type: "button" }, "Remove");
+    rm.onclick = () => commit({ ...S.layout, background: null });
+    acts.append(rm);
+  }
+  box.append(acts);
+  if (bg) {
+    const op = h("input", { type: "range", class: "slider", min: "0", max: "100", value: String(Math.round(bg.opacity * 100)), "aria-label": "Photo opacity" });
+    op.style.setProperty("--fill", bg.opacity * 100 + "%");
+    const out = h("output", {}, Math.round(bg.opacity * 100) + "%");
+    op.addEventListener("input", () => { out.textContent = op.value + "%"; commit({ ...S.layout, background: { ...S.layout.background, opacity: +op.value / 100 } }, "bgop"); });
+    box.append(h("div", { class: "field" }, h("span", { class: "field-label" }, "Opacity"), h("div", { class: "lp-range-row" }, op, out)));
+    box.append(switchRow("Lock photo", bg.locked, v => commit({ ...S.layout, background: { ...S.layout.background, locked: v } }), "Unlock to move or resize it with the Select tool"));
+  } else box.append(h("p", { class: "dim small" }, "Take a photo of your house (or tree, window…) from the front, import it, and draw over it."));
+  // grid
+  box.append(h("div", { class: "lp-divider" }), h("span", { class: "px-label" }, "Grid"));
+  box.append(switchRow("Show grid", S.prefs.grid, v => setGrid(v)));
+  box.append(switchRow("Snap to grid", S.prefs.snap, v => { S.prefs.snap = v; savePrefs(); }, "Hold Alt to place freely"));
+  const gs = numInput(S.prefs.gridSize, { min: 2, max: 400, onChange: v => { S.prefs.gridSize = Math.max(2, v || 20); savePrefs(); view.setOptions({ grid: S.prefs.grid ? S.prefs.gridSize : 0 }); } });
+  const g2 = h("div", { class: "lp-grid2" }, field("Grid size", gs));
+  const sides = numInput(S.prefs.polySides, { min: 3, max: 24, onChange: v => { S.prefs.polySides = Math.max(3, Math.min(24, v || 6)); savePrefs(); } });
+  g2.append(field("Polygon sides", sides));
+  box.append(g2);
+  const g3 = h("div", { class: "lp-grid2" },
+    field("Matrix columns", numInput(S.prefs.matrix[0], { min: 1, max: 512, onChange: v => { S.prefs.matrix[0] = Math.max(1, v || 16); savePrefs(); } })),
+    field("Matrix rows", numInput(S.prefs.matrix[1], { min: 1, max: 512, onChange: v => { S.prefs.matrix[1] = Math.max(1, v || 16); savePrefs(); } })));
+  box.append(g3);
+  // canvas
+  box.append(h("div", { class: "lp-divider" }), h("span", { class: "px-label" }, "Canvas"));
+  const cw = numInput(L.canvas.w, { min: 100, max: 20000, onChange: v => commit({ ...S.layout, canvas: { ...S.layout.canvas, w: M.clamp(v || 1600, 100, 20000) } }) });
+  const ch = numInput(L.canvas.h, { min: 100, max: 20000, onChange: v => commit({ ...S.layout, canvas: { ...S.layout.canvas, h: M.clamp(v || 900, 100, 20000) } }) });
+  box.append(h("div", { class: "lp-grid2" }, field("Width", cw), field("Height", ch)));
+  // add shapes
+  box.append(h("div", { class: "lp-divider" }), h("span", { class: "px-label", id: "addShapes" }, "Add a shape"));
+  const grid = h("div", { class: "lp-templates" });
+  for (const t of TEMPLATES) {
+    const b = h("button", { class: "lp-tpl", type: "button", html: `${templateSvg(t)}<b>${esc(t.name)}</b>` });
+    b.onclick = () => addTemplate(t);
+    grid.append(b);
+  }
+  box.append(grid);
+  box.append(h("div", { class: "lp-divider" }));
+  const del = h("button", { class: "btn btn-sm btn-danger", type: "button" }, "Delete layout…");
+  del.onclick = () => layoutAction("delete");
+  box.append(del);
+}
+function addTemplate(t) {
+  const { runs } = t.build();
+  let layout = S.layout, last = null;
+  const cid = selRun()?.controllerId || S.controllers[0]?.id || "";
+  for (const r of runs) {
+    const res = M.addRun(layout, { ...r, controllerId: cid, start: M.nextFreeIndex(layout, cid) });
+    layout = res.layout; last = res.run;
+  }
+  commit(layout);
+  if (last) select(last.id);
+  view.fit();
+}
+
+async function importPhoto(file) {
+  if (!file || !S.layout) return;
+  try {
+    let src, w, h0;
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Not an image this browser can read")); i.src = url; });
+      w = img.naturalWidth; h0 = img.naturalHeight;
+      const k = Math.min(1, 2000 / Math.max(w, h0));
+      const c = document.createElement("canvas"); c.width = Math.round(w * k); c.height = Math.round(h0 * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      src = c.toDataURL("image/jpeg", 0.82);
+      w = c.width; h0 = c.height;
+    } finally { URL.revokeObjectURL(url); }
+    const L = S.layout;
+    let canvas = L.canvas, bg;
+    if (!L.runs.length) {
+      canvas = { w: 1600, h: Math.round((1600 * h0) / w) };
+      bg = { src, x: 0, y: 0, w: 1600, h: canvas.h, opacity: 0.6, locked: true };
+    } else {
+      const k = Math.min(L.canvas.w / w, L.canvas.h / h0);
+      bg = { src, x: round1((L.canvas.w - w * k) / 2), y: round1((L.canvas.h - h0 * k) / 2), w: round1(w * k), h: round1(h0 * k), opacity: 0.6, locked: false };
+    }
+    commit({ ...L, canvas, background: bg });
+    view.fit();
+    toast(bg.locked ? "Photo added — trace your lights over it" : "Photo added — it's unlocked so you can move/resize it", { kind: "success" });
+  } catch (e) { toast(`Couldn't import the photo: ${e.message}`, { kind: "error" }); }
+}
+
+// ------------------------------------------------------------ new layout dialog
+let newTpl = "roofline";
+function openNewDialog(tplId) {
+  newTpl = tplId || newTpl;
+  const d = $("#newDlg");
+  $("#newName").value = "";
+  const cs = $("#newCtrl");
+  cs.innerHTML = "";
+  if (!S.controllers.length) cs.append(h("option", { value: "" }, "No controllers yet — assign later"));
+  for (const c of S.controllers) cs.append(h("option", { value: c.id }, c.name));
+  const grid = $("#newTemplates");
+  grid.innerHTML = "";
+  for (const t of [...TEMPLATES, BLANK]) {
+    const b = h("button", { class: "lp-tpl", type: "button", role: "radio", "aria-checked": String(t.id === newTpl), html: `${templateSvg(t)}<b>${esc(t.name)}</b><span>${esc(t.hint)}</span>` });
+    b.onclick = () => { newTpl = t.id; for (const x of grid.children) x.setAttribute("aria-checked", String(x === b)); };
+    b.ondblclick = () => $("#newCreate").click();
+    grid.append(b);
+  }
+  openDialog(d);
+  setTimeout(() => $("#newName").focus(), 30);
+}
+async function doCreate() {
+  const t = [...TEMPLATES, BLANK].find(x => x.id === newTpl) || BLANK;
+  const btn = $("#newCreate");
+  btn.setAttribute("aria-busy", "true"); btn.disabled = true;
+  try {
+    await createLayout({ name: $("#newName").value.trim() || (t.id === "blank" ? "My lights" : t.name), template: t, controllerId: $("#newCtrl").value });
+    closeDialog($("#newDlg"));
+  } catch (e) { toast(`Couldn't create the layout: ${e.message}`, { kind: "error" }); }
+  finally { btn.removeAttribute("aria-busy"); btn.disabled = false; }
+}
+
+// ------------------------------------------------------------ live / preview
+function setMode(mode) {
+  if (mode === S.mode) return;
+  S.mode = mode;
+  $("#main").dataset.mode = mode;
+  for (const b of document.querySelectorAll("#modeSeg button")) b.setAttribute("aria-checked", String(b.dataset.mode === mode));
+  view.setMode(mode === "design" ? "off" : mode);
+  stopSources();
+  if (mode !== "design") startSources();
+  if (mode !== "design" && S.draft) finishPath();
+  renderModebar(); renderHint(); view.invalidate();
+}
+function layoutCids() { return S.layout ? [...new Set(S.layout.runs.map(r => r.controllerId).filter(Boolean))] : []; }
+function startSources() {
+  if (!S.layout) return;
+  for (const cid of layoutCids()) addSource(cid);
+  renderModebar();
+}
+function addSource(cid) {
+  const n = () => ledCountOf(cid) || geom()?.ledCount[cid] || 0;
+  const onStatus = (s, d) => { S.srcStatus.set(cid, { s, d }); renderModebarSoon(); };
+  let src;
+  if (S.mode === "live") {
+    src = new LiveSource(cid, { onFrame: rgb => view.setFrame(cid, rgb, n()), onStatus, onState: (st, info) => { if (info?.leds?.count) { S.status[cid] = { ...(S.status[cid] || {}), info }; } } });
+    src.start();
+  } else {
+    src = new PreviewSource(cid, { ledCount: Math.max(n(), geom()?.ledCount[cid] || 0), onFrame: (rgb, cnt) => view.setFrame(cid, rgb, cnt), onStatus });
+    if (S.fx) src.override = fxOverride(cid, src.ledCount);
+    src.start().then(() => renderModebar()).catch(e => onStatus("offline", e.message));
+  }
+  S.sources.set(cid, src);
+}
+function stopSources() { for (const s of S.sources.values()) try { s.stop(); } catch {} S.sources.clear(); S.srcStatus.clear(); view?.clearFrames(); }
+/** Layout changed while live/preview: add/remove controllers. */
+function syncSources() {
+  const want = new Set(layoutCids());
+  for (const [cid, s] of S.sources) if (!want.has(cid)) { s.stop(); S.sources.delete(cid); view.clearFrames(cid); }
+  for (const cid of want) if (!S.sources.has(cid)) addSource(cid);
+  renderModebar();
+}
+const renderModebarSoon = debounce(() => renderModebar(), 50);
+function fxOverride(cid, ledCount) {
+  if (!S.fx) return null;
+  const o = { ...S.fx };
+  if (S.fx.useSections) {
+    const { segments } = M.sectionsToSegments(S.layout, cid, { ledCount: ledCount || Infinity });
+    if (segments.length) o.segments = segments;
+  }
+  return o;
+}
+function renderModebar() {
+  const bar = $("#modebar");
+  if (S.mode === "design" || !S.layout) { bar.hidden = true; bar.innerHTML = ""; return; }
+  bar.hidden = false;
+  const keepFocus = bar.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  bar.innerHTML = "";
+  const cids = layoutCids();
+  if (!cids.length) bar.append(h("span", { class: "chip lp-live-chip" }, "Assign a controller to a run to see it here"));
+  for (const cid of cids) {
+    const st = S.srcStatus.get(cid) || { s: "connecting" };
+    const map = { live: ["live", "Live"], connecting: ["connecting", "Connecting…"], elsewhere: ["warn", "Live view in use elsewhere"], offline: ["offline", "Offline"], preview: ["live", "Preview"], "engine-fallback": ["warn", "Simple preview"], stopped: ["off", "Stopped"] };
+    const [dot, label] = map[st.s] || ["unknown", st.s];
+    const chip = h("span", { class: "chip lp-live-chip", title: st.d || "" }, h("span", { class: "status-dot", "data-state": dot }), h("span", {}, `${ctrlName(cid)} · ${label}`));
+    if (st.s === "elsewhere") {
+      const b = h("button", { class: "btn btn-xs btn-subtle", type: "button" }, "Take over");
+      b.onclick = () => S.sources.get(cid)?.take?.();
+      chip.append(b);
+    }
+    bar.append(chip);
+  }
+  if (S.mode === "preview" && cids.length) {
+    const src = [...S.sources.values()][0];
+    const effects = src?.effects || [], pals = src?.palettes || [];
+    const box = h("div", { class: "lp-fx", role: "group", "aria-label": "Preview effect" });
+    const fxSel = h("select", { class: "select", "aria-label": "Effect", "data-k": "fx" }, h("option", { value: "" }, "Controller's current look"));
+    effects.forEach((n, i) => { if (n && n !== "RSVD" && n !== "-") fxSel.append(h("option", { value: String(i) }, n)); });
+    fxSel.value = S.fx ? String(S.fx.fx) : "";
+    fxSel.onchange = () => { S.fx = fxSel.value === "" ? null : { ...(S.fx || { pal: 0, sx: 128, ix: 128, useSections: false }), fx: +fxSel.value }; applyFx(); };
+    box.append(fxSel);
+    if (S.fx) {
+      if (pals.length > 1) {
+        const pSel = h("select", { class: "select", "aria-label": "Palette", "data-k": "pal" });
+        pals.forEach((n, i) => pSel.append(h("option", { value: String(i) }, n)));
+        pSel.value = String(S.fx.pal || 0);
+        pSel.onchange = () => { S.fx.pal = +pSel.value; applyFx(); };
+        box.append(pSel);
+      }
+      const sp = h("input", { type: "range", class: "slider", min: "0", max: "255", value: String(S.fx.sx ?? 128), "aria-label": "Speed", "data-k": "sx" });
+      sp.style.setProperty("--fill", ((S.fx.sx ?? 128) / 255) * 100 + "%");
+      sp.onchange = () => { S.fx.sx = +sp.value; applyFx(); };
+      box.append(h("span", { class: "lp-fx-label" }, "Speed"), sp);
+      if (S.layout.sections.length) {
+        const cb = h("label", { class: "check small" }, h("input", { type: "checkbox", checked: !!S.fx.useSections, "data-k": "us", onchange: e => { S.fx.useSections = e.target.checked; applyFx(); } }), " Per section");
+        box.append(cb);
+      }
+    }
+    bar.append(box);
+  }
+  if (keepFocus) bar.querySelector(`[data-k="${keepFocus}"]`)?.focus();
+}
+const applyFx = () => { for (const [cid, src] of S.sources) src.setOverride?.(fxOverride(cid, src.ledCount)); renderModebar(); };
+
+// ------------------------------------------------------------ identify
+async function identify(cid, led) {
+  if (!cid) { toast("This run has no controller", { kind: "warn" }); return; }
+  try {
+    if (!S.ident || S.ident.cid !== cid) {
+      await endIdentify();
+      const snapshot = await api(`/c/${encodeURIComponent(cid)}/json/state`, { timeout: 8000 });
+      S.ident = { cid, snapshot, led: null };
+    }
+    const n = S.ident.snapshot?.seg?.length || 1;
+    const seg = [{ id: 0, start: led, stop: led + 1, grp: 1, spc: 0, of: 0, on: true, frz: false, bri: 255, fx: 0, col: [[255, 255, 255], [0, 0, 0], [0, 0, 0]] }];
+    for (let id = 1; id < n; id++) seg.push({ id, stop: 0 });
+    await api(`/c/${encodeURIComponent(cid)}/json/state`, { method: "POST", body: { on: true, bri: Math.max(S.ident.snapshot?.bri || 0, 128), transition: 0, seg } });
+    S.ident.led = led;
+    view.invalidate();
+    renderHint(`Lit LED <b>${led}</b> on ${esc(ctrlName(cid))}. Click another bulb, or pick another tool to restore the lights.`);
+    clearTimeout(S.identTimer); S.identTimer = setTimeout(endIdentify, 120000);
+  } catch (e) {
+    toast(`Couldn't reach ${ctrlName(cid)}: ${e.message}`, { kind: "error" });
+  }
+}
+async function endIdentify() {
+  const id = S.ident; S.ident = null; clearTimeout(S.identTimer);
+  if (!id?.snapshot) return;
+  view?.invalidate();
+  const sn = id.snapshot, cur = (sn.seg || []).length;
+  try {
+    const seg = (sn.seg || []).map(s => ({ ...s }));
+    // delete the identify segment if the controller had none before (shouldn't happen) – and keep ids
+    const body = { on: sn.on, bri: sn.bri, transition: 0, seg };
+    if (!cur) body.seg = [{ id: 0, start: 0, stop: ledCountOf(id.cid) || 1 }];
+    await api(`/c/${encodeURIComponent(id.cid)}/json/state`, { method: "POST", body });
+    if (sn.pl >= 0 && sn.pl != null) await api(`/c/${encodeURIComponent(id.cid)}/json/state`, { method: "POST", body: { ps: sn.pl } });
+  } catch (e) { toast(`Couldn't restore ${ctrlName(id.cid)}: ${e.message}`, { kind: "warn" }); }
+}
+
+// ------------------------------------------------------------ grid / labels / help
+function setGrid(v) { S.prefs.grid = v; savePrefs(); view.setOptions({ grid: v ? S.prefs.gridSize : 0 }); $("#gridBtn").setAttribute("aria-pressed", String(v)); if (S.prefs.tab === "layout") renderPanel(); }
+function setLabels(v) { S.prefs.labels = v; savePrefs(); view.setOptions({ labels: v }); $("#labelsBtn").setAttribute("aria-pressed", String(v)); }
+function renderHelp() {
+  const rows = [
+    ["Tools", null],
+    ...TOOLS.filter(t => t !== "|").map(t => [t.key.toUpperCase(), t.name]),
+    ["Drawing", null],
+    ["Enter", "Finish the path"], ["Esc", "Cancel / deselect"], ["Backspace", "Remove last point while drawing"],
+    ["Shift", "Snap angle (15°) / keep square"], ["Alt", "Don't snap to the grid"],
+    ["Delete", "Delete the selected point or run"], ["Arrows", "Nudge (Shift: ×10)"], ["Ctrl D", "Duplicate run"],
+    ["View", null],
+    ["Space + drag", "Pan (or middle mouse, or two fingers)"], ["Scroll / pinch", "Zoom (Ctrl+scroll on trackpads)"],
+    ["F", "Fit to screen"], ["+  −", "Zoom in / out"], ["N", "LED numbers"], ["Shift G", "Grid + snapping"],
+    ["1  2  3", "Design / Live / Preview"],
+    ["Edit", null],
+    ["Ctrl Z", "Undo"], ["Shift Ctrl Z", "Redo"], ["?", "This help"],
+  ];
+  $("#helpBody").innerHTML = `<dl class="lp-keys">${rows.map(([k, v]) => v == null ? `<h3 class="px-label">${k}</h3>` : `<dt>${k.split(/\s{1,2}/).map(x => `<kbd>${esc(x)}</kbd>`).join(" ")}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+}
+
+// ------------------------------------------------------------ keyboard
+function onKey(e) {
+  lastKeyEvent = e;
+  if (e.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
+  const k = e.key, mod = e.ctrlKey || e.metaKey;
+  if (mod && (k === "z" || k === "Z")) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && (k === "y" || k === "Y")) { e.preventDefault(); redo(); return; }
+  if (mod && (k === "d" || k === "D")) { e.preventDefault(); const r = selRun(); if (r) { const d = M.duplicateRun(S.layout, r.id, 24, 24); commit(d.layout); select(d.run.id); } return; }
+  if (mod || e.altKey) return;
+  if (!S.layout) return;
+  if (S.draft) {
+    if (k === "Enter") { e.preventDefault(); finishPath(); return; }
+    if (k === "Escape") { S.draft = null; $("#drawBar").hidden = true; view.invalidate(); renderHint(); return; }
+    if (k === "Backspace" || k === "Delete") { e.preventDefault(); S.draft.points.pop(); if (!S.draft.points.length) { S.draft = null; $("#drawBar").hidden = true; } view.invalidate(); return; }
+  }
+  if (k === "Escape") { if (S.drag) cancelGesture(); else if (S.sel.size) { S.sel.clear(); renderPanel(); } else select(null); view.invalidate(); return; }
+  if (k === "Delete" || k === "Backspace") {
+    const r = selRun(); if (!r) return;
+    e.preventDefault();
+    if (S.vertex >= 0 && r.shape === "path" && !r.bulbs && r.points.length > 2) { commit(M.updateRun(S.layout, r.id, M.deletePoint(r, S.vertex))); S.vertex = -1; }
+    else deleteRun(r.id);
+    return;
+  }
+  if (k.startsWith("Arrow")) {
+    const r = selRun(); if (!r) return;
+    e.preventDefault();
+    const s = e.shiftKey ? 10 : 1, dx = k === "ArrowLeft" ? -s : k === "ArrowRight" ? s : 0, dy = k === "ArrowUp" ? -s : k === "ArrowDown" ? s : 0;
+    if (S.vertex >= 0 && r.shape === "path" && !r.bulbs) { const p = r.points[S.vertex]; commit(M.updateRun(S.layout, r.id, M.setPoint(r, S.vertex, [p[0] + dx, p[1] + dy])), `nudge:${r.id}`); }
+    else commit({ ...S.layout, runs: S.layout.runs.map(x => (x.id === r.id ? M.translateRun(x, dx, dy) : x)) }, `nudge:${r.id}`);
+    return;
+  }
+  if (k === "?") { openDialog($("#helpDlg")); return; }
+  if (k === "f" || k === "F" || k === "0") { view.fit(); return; }
+  if (k === "+" || k === "=") { view.zoomBy(1.25); return; }
+  if (k === "-" || k === "_") { view.zoomBy(0.8); return; }
+  if (k === "n" || k === "N") { setLabels(!S.prefs.labels); return; }
+  if (k === "G" && e.shiftKey) { setGrid(!S.prefs.grid); return; }
+  if (k === "1") return setMode("design");
+  if (k === "2") return setMode("live");
+  if (k === "3") return setMode("preview");
+  if (k === " ") return;
+  const t = TOOLS.find(x => x !== "|" && x.key === k.toLowerCase() && !e.shiftKey);
+  if (t) { e.preventDefault(); setTool(t.id); }
+}
+
+// ------------------------------------------------------------ boot
+function wire() {
+  // icons
+  const ic = (sel, name) => { $(sel).innerHTML = icon(name); };
+  ic("#undoBtn", "undo"); ic("#redoBtn", "redo"); ic("#zoomIn", "plus"); ic("#zoomOut", "minus"); ic("#fitBtn", "fit");
+  ic("#labelsBtn", "label"); ic("#gridBtn", "grid"); ic("#helpBtn", "help"); ic("#layoutMenuBtn", "more"); ic("#newDlgX", "x"); ic("#helpX", "x");
+  $("#undoBtn").onclick = undo; $("#redoBtn").onclick = redo;
+  $("#zoomIn").onclick = () => view.zoomBy(1.25); $("#zoomOut").onclick = () => view.zoomBy(0.8);
+  $("#zoomPct").onclick = () => view.fit(); $("#fitBtn").onclick = () => view.fit();
+  $("#labelsBtn").onclick = () => setLabels(!S.prefs.labels);
+  $("#gridBtn").onclick = () => setGrid(!S.prefs.grid);
+  $("#labelsBtn").setAttribute("aria-pressed", String(!!S.prefs.labels));
+  $("#gridBtn").setAttribute("aria-pressed", String(!!S.prefs.grid));
+  $("#helpBtn").onclick = () => openDialog($("#helpDlg"));
+  $("#layoutSel").onchange = e => { if (e.target.value && e.target.value !== S.layout?.id) { flushSave(); openLayout(e.target.value); } };
+  // layout menu
+  const menu = $("#layoutMenu"), mb = $("#layoutMenuBtn");
+  const closeMenu = () => { menu.hidden = true; mb.setAttribute("aria-expanded", "false"); };
+  mb.onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; mb.setAttribute("aria-expanded", String(!menu.hidden)); if (!menu.hidden) menu.querySelector("button")?.focus(); };
+  document.addEventListener("click", e => { if (!menu.contains(e.target)) closeMenu(); });
+  menu.addEventListener("keydown", e => {
+    const items = [...menu.querySelectorAll("button")], i = items.indexOf(document.activeElement);
+    if (e.key === "Escape") { closeMenu(); mb.focus(); }
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  });
+  menu.onclick = e => { const b = e.target.closest("[data-act]"); if (b) { closeMenu(); layoutAction(b.dataset.act); } };
+  // modes
+  for (const b of document.querySelectorAll("#modeSeg button")) b.onclick = () => setMode(b.dataset.mode);
+  // tabs (with arrow keys)
+  for (const t of ["runs", "sections", "layout"]) $(`#tab-${t}`).onclick = () => { setTab(t); if (isPhone()) openSheet(true); };
+  $(".lp-tabs").addEventListener("keydown", e => {
+    const tabs = ["runs", "sections", "layout"], i = tabs.indexOf(S.prefs.tab);
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const n = tabs[(i + (e.key === "ArrowRight" ? 1 : 2)) % 3]; setTab(n); $(`#tab-${n}`).focus(); }
+  });
+  // sheet (phones)
+  $("#sheetHandle").onclick = () => openSheet($("#panel").dataset.open !== "true");
+  // draw bar
+  $("#drawBar").onclick = e => {
+    const a = e.target.closest("[data-draw]")?.dataset.draw; if (!a || !S.draft) return;
+    if (a === "done") finishPath();
+    else if (a === "close") { S.draft.closed = true; finishPath(); }
+    else if (a === "undo") { S.draft.points.pop(); if (!S.draft.points.length) { S.draft = null; $("#drawBar").hidden = true; } view.invalidate(); }
+    else { S.draft = null; $("#drawBar").hidden = true; view.invalidate(); renderHint(); }
+  };
+  // dialogs
+  for (const d of document.querySelectorAll("dialog")) d.addEventListener("click", e => { if (e.target.closest("[data-close]")) closeDialog(d); });
+  $("#newCreate").onclick = doCreate;
+  $("#newName").addEventListener("keydown", e => { if (e.key === "Enter") doCreate(); });
+  $("#photoInput").onchange = e => { importPhoto(e.target.files[0]); e.target.value = ""; };
+  // canvas
+  const c = view.canvas;
+  c.addEventListener("pointerdown", e => { try { onDown(e); } catch (err) { console.error(err); cancelGesture(); } });
+  c.addEventListener("pointermove", e => { try { onMove(e); } catch (err) { console.error(err); cancelGesture(); } });
+  c.addEventListener("pointerup", e => { try { onUp(e); } catch (err) { console.error(err); cancelGesture(); } });
+  c.addEventListener("pointercancel", () => cancelGesture());
+  c.addEventListener("pointerleave", () => { if (!S.drag) { S.hover = null; S.hoverRun = -1; view.invalidate(); } });
+  c.addEventListener("dblclick", e => { try { onDbl(e); } catch (err) { console.error(err); } });
+  c.addEventListener("contextmenu", e => e.preventDefault());
+  window.addEventListener("keydown", e => { try { onKey(e); } catch (err) { console.error(err); } });
+  window.addEventListener("keyup", e => { lastKeyEvent = e; });
+  // leaving
+  window.addEventListener("beforeunload", e => { writeDraft(); if (isDirty) { flushSave(); e.preventDefault(); e.returnValue = ""; } });
+  window.addEventListener("pagehide", () => { writeDraft(); endIdentify(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { writeDraft(); if (isDirty) save(); } });
+  window.addEventListener("online", () => { if (isDirty) scheduleSave(0); });
+  // server events (one shared EventSource via sse.js; plain EventSource if it's missing)
+  const onEv = (name, fn) => {
+    import("../sse.js").then(m => m.subscribe(name, fn)).catch(() => {
+      try { const es = (onEv.es ||= new EventSource("/api/events")); es.addEventListener(name, ev => { try { fn(JSON.parse(ev.data)); } catch {} }); } catch {}
+    });
+  };
+  onEv("layouts", d => onRemoteLayout(d));
+  onEv("controllers", d => { const list = Array.isArray(d) ? d : d?.controllers; if (Array.isArray(list)) { S.controllers = list; view.setOptions({ controllerColors: ctrlColors() }); renderPanel(); } });
+  onEv("status", d => { if (d?.id) S.status[d.id] = d; });
+  addEventListener("error", e => console.error("layout editor:", e.message));
+  addEventListener("unhandledrejection", e => { console.error("layout editor:", e.reason); e.preventDefault(); });
+}
+function openSheet(open) { $("#panel").dataset.open = String(open); $("#sheetHandle").setAttribute("aria-expanded", String(open)); $("#sheetHandle").setAttribute("aria-label", open ? "Hide properties" : "Show properties"); }
+function flushSave() { if (isDirty) { clearTimeout(saveTimer); save(); } }
+
+async function onRemoteLayout(d) {
+  if (!d?.id) return;
+  if (d.deleted) {
+    S.list = S.list.filter(x => x.id !== d.id); renderLayoutSelect();
+    if (S.layout?.id === d.id) showBanner("deleted", "This layout was deleted on another device.", [["Keep editing (re-creates it)", () => { hideBanner(); scheduleSave(0); }]]);
+    return;
+  }
+  try {
+    const list = (await api("/api/layouts"))?.layouts || [];
+    S.list = list; renderLayoutSelect();
+    if (!S.layout || d.id !== S.layout.id || saving) return;
+    const srv = list.find(x => x.id === d.id);
+    if (!srv || srv.updatedAt === S.base) return;
+    if (!isDirty && !S.drag && !S.draft) { await openLayout(d.id); toast("Updated from another device"); }
+    else showBanner("conflict", "This layout was changed on another device.", [
+      ["Keep mine", () => { S.forceSave = true; hideBanner(); scheduleSave(0); }],
+      ["Load theirs", async () => { hideBanner(); clearDraft(d.id); isDirty = false; await openLayout(d.id); }],
+    ]);
+  } catch {}
+}
+
+async function boot() {
+  mountShell();
+  setupView();
+  wire();
+  renderTools();
+  renderHelp();
+  setTab(S.prefs.tab || "runs");
+  $("#main").dataset.tool = S.tool;
+  setSave("idle", "Loading…");
+  try { await loadLists(); }
+  catch (e) {
+    setSave("error", "Server unreachable");
+    showBanner("offline", `Can't load layouts: ${e.message}`, [["Retry", () => location.reload()]]);
+    return;
+  }
+  const want = new URLSearchParams(location.search).get("id") || (() => { try { return localStorage.getItem(LS_LAST); } catch { return null; } })();
+  const id = S.list.find(x => x.id === want)?.id || S.list[0]?.id;
+  if (id) await openLayout(id);
+  else { renderAll(); setSave("idle", ""); }
+  const m = new URLSearchParams(location.search).get("mode");
+  if (m === "live" || m === "preview") setMode(m);
+  // test/perf hook
+  window.__layoutEditor = { S, view, M, commit, setMode, setTool, select };
+}
+boot();

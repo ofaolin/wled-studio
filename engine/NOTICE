@@ -1,0 +1,32 @@
+WLED Studio — WLED engine (engine/, www/engine/wled-engine.wasm)
+=================================================================
+
+The WebAssembly engine is built from WLED's own source code:
+
+  WLED v16.0.1 (commit 29b389df1c1aaec6ff53aea742d17063b985906c)
+  https://github.com/wled/WLED
+  Copyright (c) 2016-present Christian Schwinne and individual WLED contributors
+  Licensed under the European Union Public Licence v. 1.2 or later (see LICENSE)
+
+  Compiled unmodified: wled00/FX.cpp, FX.h, FX_fcn.cpp, FX_2Dfcn.cpp,
+  FXparticleSystem.cpp/.h, colors.cpp/.h, palettes.cpp, const.h, prng.h,
+  wled_math.cpp, fontmanager.cpp/.h, src/font/*.h.
+  Lifted verbatim by engine/src/extract.py (see engine/build.sh for the list):
+  functions from wled00/util.cpp, json.cpp and led.cpp.
+
+Bundled third-party code (inside WLED's tree):
+  - fastled_slim (wled00/src/dependencies/fastled_slim): derived from FastLED
+    3.6.0, Copyright (c) 2013 FastLED, modified by @dedehai — MIT License
+  - ArduinoJson 6.18.1 (wled00/src/dependencies/json): Copyright Benoit
+    Blanchon 2014-2021 — MIT License
+  - bitmap fonts in wled00/src/font: public-domain / free fonts as noted in
+    each header
+
+Licence of this directory: the engine's own files (engine/src/*, the shim
+headers, glue.cpp, wled-engine.js, wledsim-wasm.js) and the built wasm are
+distributed under the EUPL-1.2 like the WLED sources they are combined with.
+The rest of WLED Studio stays MIT (see the repository LICENSE); it only talks
+to the engine through its JavaScript API.
+
+The WLED sources are not stored in this repository: engine/build.sh fetches
+the pinned tag into engine/.vendor and checks the commit hash.

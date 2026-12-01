@@ -1,0 +1,73 @@
+/* WLED Studio design tokens — shared by every page. Dark only (lights look
+   best on dark); color-scheme is set so form controls match. */
+:root {
+  color-scheme: dark;
+
+  /* surfaces, darkest → lightest */
+  --bg: #0c0e13;
+  --bg-raised: #12151c;
+  --panel: #161a22;
+  --panel-2: #1c212b;
+  --panel-3: #232936;
+  --line: #2a303c;
+  --line-strong: #39414f;
+
+  /* text */
+  --text: #e8ebf1;
+  --text-2: #b4bac6;
+  --dim: #858d9c;
+  --faint: #5d6574;
+
+  /* accent + status */
+  --accent: #6aa8ff;
+  --accent-strong: #8bbcff;
+  --accent-ink: #0b1020;           /* text on accent */
+  --accent-soft: #1c2a44;          /* selected backgrounds */
+  --good: #4cc38a;
+  --good-soft: #15382a;
+  --warn: #f0b44c;
+  --warn-soft: #3a2c12;
+  --bad: #ef5b6b;
+  --bad-soft: #3d1a20;
+
+  /* type */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-pixel: "Silkscreen", ui-monospace, monospace;   /* small accents only: logo, section labels */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 26px;
+
+  /* spacing (4 px grid — fits the pixel theme) */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  /* shape: small radii, pixel-ish */
+  --r-sm: 4px;
+  --r: 6px;
+  --r-lg: 10px;
+  --shadow: 0 1px 0 #ffffff08 inset, 0 8px 24px #00000059;
+  --shadow-pop: 0 12px 40px #000000a6;
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+
+  /* motion */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --t-fast: 120ms;
+  --t: 200ms;
+
+  /* layout */
+  --header-h: 56px;
+  --content-max: 1280px;
+  --touch: 40px;                   /* minimum touch target */
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-fast: 0ms; --t: 0ms; }
+}
