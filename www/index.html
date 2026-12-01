@@ -208,7 +208,7 @@ hr{border:none;border-top:1px solid var(--line);margin:12px 0}
 .si .x:hover{color:var(--bad)}
 dialog.dlg{width:min(720px,calc(100vw - 32px));max-height:calc(100vh - 48px);padding:0;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;box-shadow:0 20px 60px #000a}
 dialog.dlg::backdrop{background:#0009}
-#fxdlg .colL,#fxdlg .colR{max-height:min(420px,calc(100vh - 220px))}
+#fxdlg .colL,#fxdlg .colR,#setdlg .colL,#setdlg .colR{max-height:min(460px,calc(100vh - 200px))}
 .fxgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
 .fxi{display:flex;align-items:center;gap:4px;padding:5px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);font-size:12px;text-align:left;cursor:pointer}
 .fxi:hover{border-color:var(--accent)}
@@ -296,7 +296,7 @@ label.slot.sel{border-color:var(--accent)}
   .twocol{grid-template-columns:1fr}
   .colL{display:flex;overflow-x:auto;overflow-y:hidden;max-height:none;gap:4px;padding:4px;scrollbar-width:none}
   .colL .gi{flex:none;width:auto;white-space:nowrap;border:1px solid var(--line);border-radius:14px;padding:4px 10px}
-  .colR,#fxdlg .colR{max-height:none}
+  .colR,#fxdlg .colR,#setdlg .colR{max-height:none}
   #fxdlg .colL{max-height:none}
   .fxgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .si .strip{width:80px}
@@ -508,7 +508,7 @@ label.slot.sel{border-color:var(--accent)}
 
     <h3 title="The colors it cycles through, in order">2 · Colors <span class="muted">in the order they take turns</span></h3>
     <div class="effcols" id="effcols"></div>
-    <div class="inl" style="margin-top:6px"><select id="effset" title="Start from one of the color sets"></select></div>
+    <div class="inl" style="margin-top:6px"><button id="effsetbtn" title="Choose from all the color sets (the same ones as in Build a pattern)">🎨 Color sets…</button></div>
 
     <h3>3 · Size &amp; timing</h3>
     <div class="qfill effnums">
@@ -536,6 +536,19 @@ label.slot.sel{border-color:var(--accent)}
         <button id="effsave" class="primary" title="Save it on the controller so it can run on its own">Save effect</button>
         <button id="effsavenew" hidden title="Save as a separate new effect, leaving the original as it was">Save as new</button>
       </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="setdlg" class="dlg">
+  <div class="dlghead"><h2>Color sets</h2><span class="grow"></span>
+    <button id="esetsave" class="mini" title="Save the effect's current colors as one of your own sets (shown under ★ My sets)">Save current as my set…</button>
+    <button id="esetclose" class="mini" title="Close without changing colors (Esc)" autofocus>✕</button></div>
+  <div class="dlgbody">
+    <p class="muted" style="margin:0 0 8px">Pick a set to use its colors for the effect, in the order shown.</p>
+    <div class="twocol">
+      <div class="colL" id="esetgroups" title="Groups of color sets"></div>
+      <div class="colR" id="esetlist"></div>
     </div>
   </div>
 </dialog>
@@ -745,7 +758,6 @@ function renderStoreViews() {
   document.querySelectorAll('[data-act="favfx"]').forEach(star => { star.classList.toggle("on", on); star.textContent = on ? "★" : "☆"; star.title = on ? "Remove from favorite effects" : "Add to favorite effects"; });
   if ($("#fxdlg").open) renderFxDialog();
   renderScenes(); renderPlaylists(); renderFolderSelects(); renderPlRows(); renderEffects();
-  $("#effset").innerHTML = effSetOptions();
 }
 // Per-browser conveniences (where you were in a list); fine to lose.
 const ui = (() => { let d = {}; try { d = JSON.parse(localStorage.getItem("wledStudioUI") || "{}"); } catch {} return d; })();
@@ -1636,23 +1648,33 @@ $("#paints").addEventListener("input", e => {
 let setGroup = ui.setGroup || "Christmas", setPicked = null;
 const groupSets = g => g === "★ My sets" ? Object.fromEntries(store.mySets.map(x => [x.name, x.colors])) : (SETS[g] || {});
 const strip = cs => `<span class="strip">${cs.map(c => `<i style="background:${c}"></i>`).join("")}</span>`;
-function renderSetGroups() {
-  const el = $("#setgroups"); if (!el) return;
-  el.innerHTML = ["★ My sets", ...Object.keys(SETS)].map(g => `<button class="gi${g === setGroup ? " sel" : ""}" data-g="${esc(g)}" title="Show the ${esc(g)} color sets">${esc(g)}<span class="n">${Object.keys(groupSets(g)).length}</span></button>`).join("");
-}
-function renderSetList() {
-  const el = $("#setlist"); if (!el) return;
+// The same picker appears in the pattern builder and, as a popup, in the custom
+// effect builder; both remember the same group.
+const groupsHtml = () => ["★ My sets", ...Object.keys(SETS)].map(g => `<button class="gi${g === setGroup ? " sel" : ""}" data-g="${esc(g)}" title="Show the ${esc(g)} color sets">${esc(g)}<span class="n">${Object.keys(groupSets(g)).length}</span></button>`).join("");
+function setsHtml(isSel, emptyMine) {
   const sets = groupSets(setGroup), mine = setGroup === "★ My sets";
-  el.innerHTML = Object.entries(sets).map(([n, cs]) => `<button class="si${setPicked === setGroup + "|" + n ? " sel" : ""}" data-set="${esc(n)}" title="Use these colors: ${esc(n)}">${strip(cs)}<span class="nm">${esc(n)}</span>${mine ? `<span class="x" data-delset="${esc(n)}" title="Delete this set">×</span>` : ""}</button>`).join("") ||
-    `<p class="muted" style="padding:6px">${mine ? "No sets of your own yet. Pick colors below, then Save as my set…" : "No sets."}</p>`;
+  return Object.entries(sets).map(([n, cs]) => `<button class="si${isSel(n, cs) ? " sel" : ""}" data-set="${esc(n)}" title="Use these colors: ${esc(n)}">${strip(cs)}<span class="nm">${esc(n)}</span>${mine ? `<span class="x" data-delset="${esc(n)}" title="Delete this set">×</span>` : ""}</button>`).join("") ||
+    `<p class="muted" style="padding:6px">${mine ? emptyMine : "No sets."}</p>`;
 }
-$("#setgroups").addEventListener("click", e => {
+function renderSetGroups() { for (const id of ["#setgroups", "#esetgroups"]) { const el = $(id); if (el) el.innerHTML = groupsHtml(); } }
+function renderSetList() {
+  $("#setlist").innerHTML = setsHtml(n => setPicked === setGroup + "|" + n, "No sets of your own yet. Pick colors below, then Save as my set…");
+  $("#esetlist").innerHTML = setsHtml((n, cs) => cs.length === eff.colors.length && cs.every((c, i) => c.toLowerCase() === String(eff.colors[i]).toLowerCase()),
+    "No sets of your own yet. Use Save current as my set… to keep the effect's colors as one.");
+}
+function pickGroup(e) {
   const b = e.target.closest("[data-g]"); if (!b) return;
   setGroup = ui.setGroup = b.dataset.g; saveUi(); renderSetGroups(); renderSetList();
-});
+}
+function deleteMySet(e) {
+  const del = e.target.closest("[data-delset]"); if (!del) return false;
+  const n = del.dataset.delset; if (confirm(`Delete your set “${n}”?`)) updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== n); });
+  return true;
+}
+$("#setgroups").addEventListener("click", pickGroup);
+$("#esetgroups").addEventListener("click", pickGroup);
 $("#setlist").addEventListener("click", e => {
-  const del = e.target.closest("[data-delset]");
-  if (del) { const n = del.dataset.delset; if (confirm(`Delete your set “${n}”?`)) updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== n); }); return; }
+  if (deleteMySet(e)) return;
   const b = e.target.closest("[data-set]"); if (!b) return;
   const cs = groupSets(setGroup)[b.dataset.set]; if (!cs) return;
   colors = cs.slice(); paint = 0; setPicked = setGroup + "|" + b.dataset.set;
@@ -1852,11 +1874,6 @@ function miniHtml(m) {     // three moments of the motion, drawn with red → gr
   const pick = m === "flash" ? [0, 1, 0] : [0, Math.floor(T / 2) - (m === "chase" ? 1 : 0), T - 1].map(i => Math.min(i, fr.length - 1));
   return `<span class="mini3">${pick.map(i => `<div>${fr[i].cells.map(c => `<i style="${c >= 0 ? "background:" + ["#e02020", "#20c040"][c] : ""}"></i>`).join("")}</div>`).join("")}</span>`;
 }
-function effSetOptions() {
-  const groups = [["★ My sets", Object.fromEntries(store.mySets.map(x => [x.name, x.colors]))], ...Object.entries(SETS)];
-  return `<option value="">Use a color set…</option>` + groups.filter(([, v]) => Object.keys(v).length).map(([g, v]) =>
-    `<optgroup label="${esc(g)}">${Object.keys(v).map(n => `<option value="${esc(g + "|" + n)}">${esc(n)}</option>`).join("")}</optgroup>`).join("");
-}
 function renderEffCols() {
   $("#effcols").innerHTML = eff.colors.map((c, i) => `<div class="pw">
       <button class="paint${c === "off" ? " dark" : ""}${i === effPaint ? " sel" : ""}" data-ep="${i}" style="${c === "off" ? "" : "background:" + c}"
@@ -1932,12 +1949,27 @@ $("#effmotions").addEventListener("click", e => {
   if (!okToRedraw(`Switching to “${MOTIONS.find(m => m[0] === b.dataset.m)[1]}”`)) return;
   eff.motion = b.dataset.m; eff.edited = false; effChanged();
 });
-$("#effset").addEventListener("change", e => {
-  const [g, n] = e.target.value.split("|"), cs = g === "★ My sets" ? store.mySets.find(x => x.name === n)?.colors : SETS[g]?.[n];
-  e.target.value = ""; if (!cs) return;
+$("#effsetbtn").onclick = () => {
+  renderSetGroups(); renderSetList(); $("#setdlg").showModal();
+  $("#esetgroups .gi.sel")?.scrollIntoView({ block: "nearest", inline: "center" });   // on phones the groups are a sideways row
+};
+$("#esetclose").onclick = () => $("#setdlg").close();
+$("#setdlg").addEventListener("click", e => { if (e.target.id === "setdlg") $("#setdlg").close(); });
+$("#esetlist").addEventListener("click", e => {
+  if (deleteMySet(e)) return;
+  const b = e.target.closest("[data-set]"); if (!b) return;
+  const n = b.dataset.set, cs = groupSets(setGroup)[n]; if (!cs) return;
   if (!okToRedraw(`Using the “${n}” colors`)) return;
   eff.colors = cs.slice(); effPaint = 0; eff.edited = false; effChanged();
+  $("#setdlg").close();
+  status(`Using the ${n} colors`);
 });
+$("#esetsave").onclick = () => {
+  const name = (prompt("Name for this color set:", eff.name || "") || "").trim(); if (!name) return;
+  const cs = eff.colors.filter(c => c !== "off"); if (!cs.length) return status("Add a color first", true);
+  updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== name); st.mySets.push({ name, colors: cs }); });
+  setGroup = ui.setGroup = "★ My sets"; saveUi(); renderSetGroups(); renderSetList();
+};
 $("#effcols").addEventListener("click", e => {
   const del = e.target.closest("[data-edel]");
   if (del) {
