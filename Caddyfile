@@ -11,6 +11,13 @@
 }
 
 :{$PORT:80} {
+	# Compress the page and WLED's JSON (presets.json shrinks ~10x), which
+	# matters over a VPN or a phone connection. Not the live-view websocket.
+	@compress not path /ws
+	encode @compress zstd gzip
+	# Always check for a newer page (a cheap 304 when nothing changed), so an
+	# installed app never mixes an old cached index.html with new scripts.
+	header /studio/* Cache-Control "no-cache"
 	redir /studio /studio/
 	# iOS looks for a Home Screen icon at the site root too (WLED has none)
 	@touchicon path /apple-touch-icon.png /apple-touch-icon-precomposed.png
@@ -24,6 +31,19 @@
 		file_server
 	}
 	handle {
-		reverse_proxy {$WLED_HOST}
+		reverse_proxy {$WLED_HOST} {
+			# The controller (an ESP32) only has room for a handful of
+			# connections; once they're used up it stops answering. So don't
+			# park idle connections on it, give up on requests that hang, and
+			# end long-lived streams (the live view) every 5 minutes, so a phone
+			# that fell asleep with the page open doesn't hold one forever.
+			# The page reconnects by itself.
+			transport http {
+				keepalive off
+				dial_timeout 5s
+				response_header_timeout 20s
+			}
+			stream_timeout 5m
+		}
 	}
 }

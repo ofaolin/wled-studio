@@ -600,17 +600,38 @@ let editPl = null;
 // ---------- API: one request at a time (the ESP32 503s when it's busy) ----------
 let apiQ = Promise.resolve();
 function queued(run) { const p = apiQ.then(run, run); apiQ = p.catch(() => {}); return p; }
-function api(path, body) {
+// Every request has a timeout: requests run one at a time, so a request that
+// never finishes (common on phones after sleeping or switching networks) would
+// otherwise hold up everything behind it.
+function timedFetch(url, opt = {}, ms = 10000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  return fetch(url, { ...opt, signal: ac.signal }).finally(() => clearTimeout(t));
+}
+function api(path, body, timeout = 10000) {
   return queued(async () => {
     const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
     for (let t = 0; ; t++) {
-      const r = await fetch(BASE + path, opt);
+      let r;
+      try { r = await timedFetch(BASE + path, opt, timeout); }
+      catch (e) {
+        if (body === undefined && t < 1) { await sleep(400); continue; }       // reads are safe to retry once
+        throw new Error(path + (e.name === "AbortError" ? " timed out" : " failed (" + e.message + ")"));
+      }
       if (r.status === 503 && t < 5) { await sleep(150 * (t + 1)); continue; }
       if (!r.ok) throw new Error(path + " → HTTP " + r.status);
       return r.json();
     }
   });
 }
+
+// ---------- per-browser cache ----------
+// Effect/palette data only change with WLED's firmware, so they're kept here
+// keyed by its version; scenes and the studio file are kept so the page can
+// show them instantly and refresh in the background.
+const CACHE_KEY = "wledStudioCache:" + (BASE || location.host);
+const cache = (() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch { return {}; } })();
+let cacheT = 0;
+function cacheSet(k, v) { cache[k] = v; clearTimeout(cacheT); cacheT = setTimeout(() => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch {} }, 300); }
 
 // ---------- shared studio settings (a file on the controller) ----------
 // Favorites, your own color sets and scene/playlist folders are kept in
@@ -629,16 +650,19 @@ function normStore(d) {
     effects: arr(d.effects).filter(e => e && e.pl && Array.isArray(e.frames)) };
 }
 let store = normStore({});
-const fetchStore = () => queued(() => fetch(BASE + STORE_FILE, { cache: "no-store" })).then(r => r.ok ? r.json() : {}).catch(() => null);
-async function loadStore() { const d = await fetchStore(); if (d) store = normStore(d); }
+// null = couldn't read it (so nothing may be written over it); {} = there's no file yet
+const fetchStore = () => queued(() => timedFetch(BASE + STORE_FILE, { cache: "no-store" })).then(r => r.ok ? r.json() : r.status === 404 ? {} : null).catch(() => null);
+async function loadStore() { const d = await fetchStore(); if (d) { store = normStore(d); cacheSet("store", store); } return !!d; }
 let storeQ = Promise.resolve();
 function updateStore(fn) {
   fn(store); renderStoreViews();
   storeQ = storeQ.then(async () => {
-    const fresh = await fetchStore(); if (fresh) { store = normStore(fresh); fn(store); }
+    const fresh = await fetchStore();
+    if (!fresh) { status("Couldn't reach the controller, so that change to favorites/folders/effects wasn't saved. Try again in a moment", true); return; }
+    store = normStore(fresh); fn(store); cacheSet("store", store);
     const fd = new FormData();
     fd.append("data", new Blob([JSON.stringify(store)], { type: "application/json" }), STORE_FILE);
-    try { const r = await queued(() => fetch(BASE + "/upload", { method: "POST", body: fd })); if (!r.ok) throw new Error("HTTP " + r.status); }
+    try { const r = await queued(() => timedFetch(BASE + "/upload", { method: "POST", body: fd }, 15000)); if (!r.ok) throw new Error("HTTP " + r.status); }
     catch (e) { status("Couldn't save favorites/folders to the controller: " + e.message, true); }
     renderStoreViews();
   });
@@ -939,12 +963,17 @@ setAnimate(!!ui.animate);   // off unless you've turned it on in this browser
 
 // live view over WLED's websocket ({"lv":true} → binary 'L' frames of RGB)
 let ws = null;
+let lastWsMsg = 0;
 function connectWs() {
   if (ws) return;
-  try { ws = new WebSocket(WS_URL); } catch { return; }
+  let me;
+  try { me = ws = new WebSocket(WS_URL); } catch { return; }
+  lastWsMsg = performance.now();
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { if (!livePaused) ws.send(JSON.stringify({ lv: true })); renderLivePause(); };
+  ws.onopen = () => { if (ws !== me) return; if (!livePaused) ws.send(JSON.stringify({ lv: true })); renderLivePause(); };
   ws.onmessage = ev => {
+    if (ws !== me) return;
+    lastWsMsg = performance.now();
     if (typeof ev.data === "string") {
       try { const d = JSON.parse(ev.data); if (d.state) { power = d.state.on; $("#bri").value = d.state.bri; renderPower(); } if (d.info) renderPowerChip(d.info); } catch {}
       return;
@@ -954,8 +983,32 @@ function connectWs() {
     frame = b.subarray(b[1] === 2 ? 4 : 2);      // v2 = 2D header with width/height
     drawLive();
   };
-  ws.onclose = () => { ws = null; $("#livedot").classList.remove("ok"); $("#livenote").textContent = "reconnecting…"; setTimeout(connectWs, 3000); };
+  const opened = performance.now();
+  // The server ends the live view every few minutes (see the Caddyfile); reconnect
+  // straight away after a long session, and wait a little after a quick failure.
+  ws.onclose = () => {
+    if (ws !== me) return; ws = null;
+    const longLived = performance.now() - opened > 60000;
+    if (!longLived) { $("#livedot").classList.remove("ok"); $("#livenote").textContent = "reconnecting…"; }
+    setTimeout(() => { if (!document.hidden) connectWs(); }, longLived ? 0 : 3000);
+  };
 }
+function dropWs() { const old = ws; ws = null; if (old) { old.onclose = null; try { old.close(); } catch {} } }
+// A phone that slept can leave the socket looking open but dead: if the live
+// view hasn't heard anything for a while, start a fresh connection.
+setInterval(() => {
+  if (document.hidden || !ws || ws.readyState !== 1 || livePaused) return;
+  if (performance.now() - lastWsMsg > 8000) { dropWs(); connectWs(); }
+}, 3000);
+let hiddenAt = 0;
+// The live view's connection is closed while the page is hidden (another tab,
+// the app in the background, the phone locked): the controller only has room
+// for a few connections, and a sleeping phone can hold one open for ages.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); dropWs(); $("#livedot").classList.remove("ok"); $("#livenote").textContent = "paused while hidden"; return; }
+  if (!ws || ws.readyState > 1) { dropWs(); connectWs(); }
+  if (COUNT && Date.now() - hiddenAt > 60000) { loadPresets(); loadStore().then(renderStoreViews); }   // back after a while: catch up on changes made elsewhere
+});
 // Pausing stops the controller streaming frames to this page (the strip keeps
 // its last frame); the lights themselves are unaffected.
 let livePaused = false;
@@ -1883,8 +1936,49 @@ $("#efftry").onclick = () => {
 };
 
 // ---- save: one preset per frame, plus the playlist that plays them ----
+// Writing many presets: WLED writes each preset that's sent with its own
+// content ("o") to flash immediately, from inside the web request, and its
+// source warns this "often causes presets.json corruption", especially while a
+// playlist is reading the same file. So effects never do that: they stop any
+// running playlist, read presets.json (refusing to touch a damaged one), keep a
+// backup of it on the controller, and write the new version in one upload
+// (WLED's own "restore presets" route, which also refreshes its preset cache).
+const PRESET_BACKUP = "/wled-studio-presets-backup.json";
+async function uploadFile(path, text) {
+  const fd = new FormData();
+  fd.append("data", new Blob([text], { type: "application/json" }), path);
+  const r = await queued(() => timedFetch(BASE + "/upload", { method: "POST", body: fd }, 30000));
+  if (!r.ok) throw new Error("upload of " + path + " → HTTP " + r.status);
+}
+async function stopPlaylist() {
+  const st = await api("/json/state");
+  if (st.pl < 0) return;
+  const s0 = (st.seg || []).find(x => x.stop > x.start) || st.seg?.[0];
+  if (s0) await api("/json/state", { seg: [{ id: s0.id, fx: s0.fx }] });   // setting an effect by hand ends WLED's playlist; same effect = no visible change
+  await sleep(400);
+}
+// edit(file): changes the parsed presets object in place
+async function rewritePresets(edit, what) {
+  status(what + ": reading the controller's presets…");
+  let text = await queued(async () => { const r = await timedFetch(BASE + "/presets.json", { cache: "no-store" }, 20000); if (!r.ok) throw new Error("presets.json → HTTP " + r.status); return r.text(); });
+  let file;
+  try { file = JSON.parse(text); } catch { throw new Error("the controller's presets.json is damaged, so nothing was written. It needs repairing first"); }
+  status(what + ": stopping anything that's playing…");
+  await stopPlaylist();                      // nothing may read the file while it's rewritten
+  await uploadFile(PRESET_BACKUP, text);
+  edit(file);
+  if (!file["0"]) file["0"] = {};
+  status(what + ": writing presets…");
+  await uploadFile("/presets.json", JSON.stringify(file));
+  await sleep(500);
+  const back = await api("/presets.json", undefined, 20000);       // read back: must parse and match
+  for (const k of Object.keys(file)) if (JSON.stringify(back[k] || {}) !== JSON.stringify(file[k])) throw new Error("preset " + k + " didn't read back correctly (a backup is in " + PRESET_BACKUP + ")");
+  presets = back; presetsOk = true; cacheSet("presets", presets);
+  renderScenes(); renderPlaylists(); renderPlRows(); renderEffects();
+}
 async function saveEff(asNew) {
   const name = eff.name.trim(); if (!name) { $("#effname").focus(); return status("Give the effect a name first", true); }
+  if (!presetsReady()) return;
   stopTry();
   const own = asNew ? null : store.effects.find(e => e.pl === eff.pl), reuse = own ? [own.pl, ...own.frames] : [], taken = new Set();
   const nextId = () => {
@@ -1898,21 +1992,20 @@ async function saveEff(asNew) {
   const clear = effMaxRuns(eff), pad = String(ids.length).length;
   const btns = [$("#effsave"), $("#effsavenew")]; btns.forEach(b => b.disabled = true);
   try {
-    const body = i => ({ psave: ids[i], n: `${name} · ${String(i + 1).padStart(pad, "0")}`, o: true, on: true, seg: effSegs(eff, eff.frames[i], i === 0 ? MAXSEG : clear) });
-    for (let i = 0; i < ids.length; i++) { status(`Saving ${name}: frame ${i + 1} of ${ids.length}…`); await api("/json/state", body(i)); await sleep(120); }
     const playlist = { ps: ids, dur: eff.frames.map(f => Math.max(1, Math.round(f.hold * 10))),
       transition: eff.frames.map(() => eff.smooth ? Math.round(eff.time * 10) : 0), repeat: 0, end: 0 };
-    await api("/json/state", { psave: pl, n: name, o: true, on: true, playlist });
-    for (const id of extra) await api("/json/state", { pdel: id });
-    // WLED writes presets in the background; check they all landed and resend any that didn't
-    await sleep(600); await loadPresets();
-    const missing = ids.map((id, i) => [id, i]).filter(([id]) => !presets[id] || !presets[id].seg);
-    for (const [, i] of missing) { await api("/json/state", body(i)); await sleep(250); }
-    if (!presets[pl] || !presets[pl].playlist) await api("/json/state", { psave: pl, n: name, o: true, on: true, playlist });
+    await rewritePresets(file => {
+      // never overwrite a slot that's in use by something else (the file is fresher than our list)
+      const mine = new Set(own ? [own.pl, ...own.frames] : []);
+      const clash = [pl, ...ids].find(id => !mine.has(id) && file[id] && Object.keys(file[id]).length);
+      if (clash) throw new Error(`preset slot ${clash} was just used by something else. Try saving again`);
+      for (const id of extra) delete file[id];
+      ids.forEach((id, i) => { file[id] = { n: `${name} · ${String(i + 1).padStart(pad, "0")}`, on: true, seg: effSegs(eff, eff.frames[i], i === 0 ? MAXSEG : clear) }; });
+      file[pl] = { n: name, on: true, playlist };
+    }, "Saving " + name);
     const def = structuredClone({ ...eff, pl: undefined, name: undefined });
     eff.pl = pl;
     updateStore(st => { st.effects = st.effects.filter(e => e.pl !== pl); st.effects.push({ name, pl, frames: ids, def }); });
-    await refreshPresetsSoon();
     status(`Saved ${name} (${ids.length} frames). It's in the Effects tab; Play starts it on the lights`);
     renderEffInfo();
   } catch (e) { status("Couldn't save the effect: " + e.message, true); }
@@ -1945,10 +2038,10 @@ $("#efflist").addEventListener("click", async e => {
     if (a === "del") {
       if (!confirm(`Delete effect “${ent.name}” and its ${ent.frames.length} frames from the controller?`)) return;
       status("Deleting " + ent.name + "…");
-      for (const id of [ent.pl, ...ent.frames]) await api("/json/state", { pdel: id });
+      await rewritePresets(file => { for (const id of [ent.pl, ...ent.frames]) delete file[id]; }, "Deleting " + ent.name);
       updateStore(st => { st.effects = st.effects.filter(x => x.pl !== ent.pl); });
       if (eff.pl === ent.pl) eff.pl = 0;
-      await refreshPresetsSoon(); status("Deleted " + ent.name);
+      status("Deleted " + ent.name);
     }
   } catch (err) { status(err.message, true); }
 });
@@ -1957,14 +2050,21 @@ $("#efflist").addEventListener("click", async e => {
 const isPl = p => p && p.playlist;
 const sceneIds = () => { const own = effOwned(); return Object.keys(presets).map(Number).filter(i => i > 0 && !own.has(i) && presets[i] && presets[i].n && !isPl(presets[i])).sort((x, y) => presets[x].n.localeCompare(presets[y].n)); };
 const plIds = () => { const own = effOwned(); return Object.keys(presets).map(Number).filter(i => i > 0 && !own.has(i) && isPl(presets[i])).sort((x, y) => (presets[x].n || "").localeCompare(presets[y].n || "")); };
-function freeId() { for (let i = 1; i <= 250; i++) if (!presets[i] || !Object.keys(presets[i]).length) return i; return null; }
-async function loadPresets() { try { presets = await api("/presets.json"); } catch { presets = {}; } renderScenes(); renderPlaylists(); renderPlRows(); }
+function freeId() { if (!presetsReady()) return null; for (let i = 1; i <= 250; i++) if (!presets[i] || !Object.keys(presets[i]).length) return i; return null; }
+let presetsOk = false;      // a fresh presets.json has been read (so free slots are known)
+async function loadPresets() {
+  try { presets = await api("/presets.json", undefined, 20000); presetsOk = true; cacheSet("presets", presets); }
+  catch (e) { status("Couldn't load scenes from the controller (" + e.message + "). Showing the last ones seen", true); }
+  renderScenes(); renderPlaylists(); renderPlRows(); renderEffects();
+}
+function presetsReady() { if (presetsOk) return true; status("Still loading scenes from the controller. Try again in a moment", true); loadPresets(); return false; }
 // Palette colors for the preview (WLED serves them in pages; 9 on this build).
-async function loadPalettes() {
+async function loadPalettes(meta) {
   const out = {};
   try {
     const first = await api("/json/palx?page=0"); Object.assign(out, first.p);
     for (let pg = 1; pg <= (first.m || 0); pg++) Object.assign(out, (await api("/json/palx?page=" + pg)).p);
+    if (meta) { meta.palx = out; cacheSet("meta", meta); }
   } catch {}
   WledSim.setPalettes(out); drawBuild(); renderPalbar();
 }
@@ -2065,7 +2165,7 @@ async function saveScene(id, name) {
 }
 $("#scsave").onclick = async () => {
   const name = $("#scname").value.trim(); if (!name) return $("#scname").focus();
-  const id = freeId(); if (!id) return status("No free preset slots left", true);
+  const id = freeId(); if (!id) return presetsOk && status("No free preset slots left", true);
   const f = $("#scfolder").value;
   try { await saveScene(id, name); if (f) updateStore(st => { st.inFolder.scenes[id] = f; }); } catch (e) { status(e.message, true); }
 };
@@ -2106,7 +2206,7 @@ async function savePl(id) {
   const f = $("#plfolder").value; updateStore(st => { if (f) st.inFolder.playlists[id] = f; else delete st.inFolder.playlists[id]; });
   editPl = id; status("Saved playlist " + name); await refreshPresetsSoon();
 }
-$("#plsave").onclick = () => { const id = freeId(); if (!id) return status("No free preset slots left", true); savePl(id).catch(e => status(e.message, true)); };
+$("#plsave").onclick = () => { const id = freeId(); if (!id) return presetsOk && status("No free preset slots left", true); savePl(id).catch(e => status(e.message, true)); };
 $("#plover").onclick = () => editPl && savePl(editPl).catch(e => status(e.message, true));
 function renderPlaylists() {
   $("#playlists").innerHTML = libHtml("playlists", plIds(), i => `<div class="row" data-id="${i}">
@@ -2193,21 +2293,31 @@ async function importState() {
 (async () => {
   renderPaints(); renderCells(); connectWs();
   try {
-    const info = await api("/json/info"), eff = await api("/json/eff"), fxd = await api("/json/fxdata"), pal = await api("/json/pal");
-    try { const cfg = await api("/cfg.json"); setGamma(cfg.light?.gc?.col || 1); } catch {}
+    const info = await api("/json/info");
     renderPowerChip(info);
-    await loadStore();
-    COUNT = info.leds.count; MAXSEG = info.leds.maxseg || 32; FX = eff; FXM = fxd; PAL = pal;
+    COUNT = info.leds.count; MAXSEG = info.leds.maxseg || 32;
+    document.title = (info.name ? info.name + " · " : "") + "WLED Studio";
+    // effect + palette names and settings: from the cache unless the firmware changed
+    const key = [info.ver, info.vid, info.fxcount, info.palcount].join("|");
+    let meta = cache.meta && cache.meta.key === key && cache.meta.eff ? cache.meta : null;
+    if (!meta) { meta = { key, eff: await api("/json/eff"), fxd: await api("/json/fxdata"), pal: await api("/json/pal") }; cacheSet("meta", meta); }
+    FX = meta.eff; FXM = meta.fxd; PAL = meta.pal;
     EFFECTS = FX.map((n, i) => [n, i]).filter(([n]) => n && n !== "RSVD" && n !== "-").sort((a, b) => a[1] === 0 ? -1 : b[1] === 0 ? 1 : a[0].localeCompare(b[0]));
     WledSim.setEffects(FX); WledSim.setColorMode(colorMode);
-    document.title = (info.name ? info.name + " · " : "") + "WLED Studio";
+    if (cache.gamma) setGamma(cache.gamma);
+    if (meta.palx) WledSim.setPalettes(meta.palx);
+    if (cache.presets) presets = cache.presets;          // last seen; refreshed below before any save
+    if (cache.store) store = normStore(cache.store);
     await importState();
-    renderCells();
+    renderCells(); renderStoreViews();
     status(`${info.name || "WLED"} · ${COUNT} LEDs · WLED ${info.ver}`);
-    WledSim.setEffects(FX);
+    // the rest, in the background (still one request at a time)
+    const okStore = await loadStore();
     await loadPresets();
     renderStoreViews();
-    loadPalettes();
+    if (!okStore) status("Couldn't load favorites/folders from the controller; showing the last ones seen", true);
+    try { const cfg = await api("/cfg.json"); const g = cfg.light?.gc?.col || 1; if (g !== cache.gamma) { setGamma(g); cacheSet("gamma", g); drawBuild(); } } catch {}
+    if (!meta.palx) await loadPalettes(meta);
   } catch (e) {
     status("Can't reach WLED (" + e.message + ")", true);
   }
