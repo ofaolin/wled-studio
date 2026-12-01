@@ -4,7 +4,9 @@ import { mountShell, setPageActions } from "./shell.js";
 import { api, wled } from "./api.js";
 import { subscribe } from "./sse.js";
 import { icon, esc, h, toast, fmt, withBusy, debounce, sliderFill, rafThrottle } from "./ui.js";
-import { LiveLink, drawStrip } from "./live.js";
+import { drawStrip } from "./live.js";
+import { watchLive } from "./live-hub.js";
+import { createHouseView } from "./house-view.js";
 import { presetList, cachedPresets } from "./presets.js";
 import { triggerText, actionText, actionIcon, triggerIcon } from "./schedule-util.js";
 import { openControllerDialog } from "./controller-dialog.js";
@@ -17,6 +19,7 @@ const addBtn = h("button", { class: "btn btn-primary", type: "button" }); addBtn
 setPageActions([allOn, allOff, addBtn]);
 
 main.insertAdjacentHTML("beforeend", `
+  <section class="house" id="house" hidden></section>
   <div class="dash">
     <section class="dash-main" aria-labelledby="ctl-h">
       <h2 id="ctl-h" class="sr-only">Controllers</h2>
@@ -37,6 +40,7 @@ main.insertAdjacentHTML("beforeend", `
 const cardsEl = main.querySelector("#cards");
 let controllers = [], statuses = {}, schedules = [], loaded = false;
 const cards = new Map();          // id → card api
+const house = createHouseView(main.querySelector("#house"), { controllers: () => controllers, status: id => statuses[id] });
 
 /* ---------------------------------------------------------- data */
 async function loadAll() {
@@ -45,6 +49,7 @@ async function loadAll() {
     controllers = c.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     statuses = s || {};
     loaded = true;
+    try { localStorage.setItem(SK_KEY, String(controllers.length)); } catch {}
     renderCards();
   } catch (e) {
     cardsEl.setAttribute("aria-busy", "false");
@@ -103,15 +108,19 @@ function renderCards() {
     card.setStatus(statuses[c.id]);
     if (cardsEl.children[i] !== card.el) cardsEl.insertBefore(card.el, cardsEl.children[i] || null);
   });
+  house.refresh();
 }
-if (!loaded) cardsEl.innerHTML = [0, 1, 2].map(() => `<div class="card ctl-card is-skeleton" aria-hidden="true">
+// as many placeholders as there were controllers last time (1–6), never left behind (renderCards / the error replace them)
+const SK_KEY = "wledStudio:dashCount";
+const skCount = (() => { try { const n = +localStorage.getItem(SK_KEY); return n > 0 ? Math.min(6, n) : 3; } catch { return 3; } })();
+if (!loaded) cardsEl.innerHTML = Array.from({ length: skCount }, (_, i) => i).map(() => `<div class="card ctl-card is-skeleton" aria-hidden="true">
   <div class="ctl-head"><div class="sk-line lg" style="width:45%"></div><div class="sk-block" style="width:52px;height:30px;border-radius:999px"></div></div>
   <div class="sk-block" style="height:12px;margin:14px 16px 0"></div><div class="card-body stack"><div class="sk-line" style="width:60%"></div><div class="sk-line" style="width:90%"></div></div></div>`).join("");
 
 const visible = new IntersectionObserver(es => { for (const e of es) e.target._card?.setVisible(e.isIntersecting); }, { rootMargin: "80px" });
 
 function makeCard(ctl) {
-  let c = ctl, st = null, pending = null, liveMode = "idle", frame = null, presets = cachedPresets(ctl.id)?.list || null, isVisible = false, presetsLoaded = false;
+  let c = ctl, st = null, pending = null, liveMode = "idle", frame = null, presets = cachedPresets(ctl.id)?.list || null, isVisible = false, presetsLoaded = false, presetsError = null;
   const el = h("article", { class: "card ctl-card", "data-id": ctl.id, "aria-labelledby": "cn-" + ctl.id });
   el._card = null;
   el.innerHTML = `
@@ -144,8 +153,9 @@ function makeCard(ctl) {
   const q = s => el.querySelector(s);
   const sw = q(".switch"), bri = q(".slider"), out = q("output"), cv = q("canvas"), note = q(".ctl-strip-note");
   const paint = rafThrottle(() => drawStrip(cv, frame));
-  const link = new LiveLink(wled(ctl.id).wsUrl(), {
-    onFrame: f => { frame = f; paint(); },
+  // shared with the house view: one websocket per controller (live-hub.js)
+  const link = watchLive(ctl.id, {
+    onFrame: f => { if (link.wanted) { frame = f; paint(); } },
     onState: s => { if (!pending) { st = { ...(st || {}), state: { ...(st?.state || {}), on: s.on, bri: s.bri, ps: s.ps, pl: s.pl } }; render(); } },
     onMode: m => { liveMode = m; renderNote(); },
   });
@@ -154,7 +164,7 @@ function makeCard(ctl) {
   function online() { return !!st?.online; }
   function syncLive() {
     const want = isVisible && !document.hidden && online() && st?.state?.on !== false;
-    if (want) link.start(); else link.stop();
+    link.want(want);
     if (!want) { frame = null; paint(); }
     renderNote();
   }
@@ -168,13 +178,20 @@ function makeCard(ctl) {
   }
   async function maybeLoadPresets() {
     if (presetsLoaded || !online()) return;
-    presetsLoaded = true;
-    try { presets = await presetList(ctl.id, { maxAgeMs: 60000 }); renderPresets(); renderChips(); }
-    catch { presetsLoaded = false; }
+    presetsLoaded = true; presetsError = null;
+    try { presets = await presetList(ctl.id, { maxAgeMs: 60000 }); }
+    catch (e) { presetsLoaded = false; presetsError = e; }
+    renderPresets(); renderChips();
   }
   function renderPresets() {
     const box = q(".ctl-presets");
-    if (!online() || !presets) { box.innerHTML = online() ? `<span class="sk-line" style="width:60%"></span>` : ""; return; }
+    if (!online() || !presets) {
+      // never a skeleton that hangs around: loading, an error with a retry, or nothing
+      box.innerHTML = !online() ? "" : presetsError ? `<span class="small dim">Couldn't load scenes.</span> <button type="button" class="btn btn-xs btn-ghost" data-reload>${icon("refresh")}<span>Retry</span></button>`
+        : presetsLoaded ? `<span class="sk-line" style="width:60%"></span>` : "";
+      box.querySelector("[data-reload]")?.addEventListener("click", () => maybeLoadPresets());
+      return;
+    }
     // quick-load presets first (WLED's own "ql" labels), then playlists, then scenes
     const list = presets.slice().sort((a, b) => (!!b.ql - !!a.ql) || (b.playlist - a.playlist)).slice(0, 6);
     const cur = st?.state?.pl > 0 ? st.state.pl : st?.state?.ps;
@@ -264,9 +281,9 @@ function makeCard(ctl) {
   const api_ = {
     el,
     setController(x) { c = x; render(); },
-    setStatus(s) { if (!s) return; st = s; if (pending && s.power !== "booting" && s.power !== "shutting-down" && s.online && !!s.state?.on === pending.on) pending = null; render(); syncLive(); if (isVisible) maybeLoadPresets(); },
+    setStatus(s) { if (!s) return; st = s; if (pending && s.power !== "booting" && s.power !== "shutting-down" && s.online && !!s.state?.on === pending.on) pending = null; render(); syncLive(); maybeLoadPresets(); },
     setVisible, syncLive,
-    destroy() { link.stop(); visible.unobserve(el); el.remove(); },
+    destroy() { link.close(); visible.unobserve(el); el.remove(); },
   };
   el._card = api_;
   visible.observe(el);
@@ -280,6 +297,7 @@ async function powerAll(on, btn) {
     const res = await Promise.allSettled(controllers.map(c => api.controllers.power(c.id, on)));
     const bad = res.map((r, i) => r.status === "rejected" ? controllers[i].name : null).filter(Boolean);
     res.forEach((r, i) => { if (r.status === "fulfilled" && r.value?.id) { statuses[r.value.id] = r.value; cards.get(r.value.id)?.setStatus(r.value); } });
+    house.refresh();
     if (bad.length) toast(`Couldn't turn ${on ? "on" : "off"}: ${bad.join(", ")}`, { kind: "error" });
     else toast(on ? "All controllers on" : "All controllers off", { kind: "success" });
   });
@@ -289,7 +307,7 @@ allOff.onclick = () => powerAll(false, allOff);
 addBtn.onclick = () => openControllerDialog({ onSaved: () => loadAll() });
 
 /* ---------------------------------------------------- live updates */
-subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); });
+subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); house.refresh(); });
 subscribe("controllers", d => { controllers = (Array.isArray(d) ? d : d?.controllers || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); if (loaded) renderCards(); });
 subscribe("schedules", () => loadSide());
 subscribe("log", () => loadSide());
