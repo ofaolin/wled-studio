@@ -2,22 +2,23 @@
 // it (probe), name + color, optional Home Assistant outlet.
 //
 //   import { openControllerDialog } from "./controller-dialog.js";
-//   openControllerDialog({ controller?, onSaved?(controller) })
+//   openControllerDialog({ controller?, onSaved?(controller), host?, name? })
+//   (host / name prefill a new controller, e.g. one picked from a discovery list; it is checked at once)
 
 import { api } from "./api.js";
 import { icon, esc, h, toast, openDialog, withBusy } from "./ui.js";
 
 export const COLORS = ["#6aa8ff", "#4cc38a", "#f0b44c", "#ef5b6b", "#c04dff", "#2bd4ff", "#ff8a3d", "#ff5fa8", "#a3e635", "#e8ebf1"];
 
-export function openControllerDialog({ controller = null, onSaved } = {}) {
+export function openControllerDialog({ controller = null, onSaved, host: preHost = "", name: preName = "" } = {}) {
   const editing = !!controller;
-  const c = controller ? structuredClone(controller) : { name: "", host: "", color: COLORS[0], outlet: null };
+  const c = controller ? structuredClone(controller) : { name: preName, host: preHost, color: COLORS[0], outlet: null };
   const d = h("dialog", { class: "dialog sheet", "aria-labelledby": "cd-title" });
   d.innerHTML = `
     <div class="dialog-head"><h2 id="cd-title">${editing ? "Edit controller" : "Add a controller"}</h2>
       <button class="icon-btn ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
     <form class="dialog-body stack gap-5" novalidate>
-      ${editing ? "" : `
+      ${editing || preHost ? "" : `
       <section class="stack gap-2" aria-labelledby="cd-find">
         <div class="row"><h3 id="cd-find" class="grow" style="font-size:var(--fs-md)">On your network</h3>
           <button class="btn btn-sm btn-ghost" type="button" data-discover>${icon("refresh")}<span>Search again</span></button></div>
@@ -194,6 +195,8 @@ export function openControllerDialog({ controller = null, onSaved } = {}) {
   };
 
   openDialog(d);
-  if (!editing) { discover(); hostIn.focus(); } else nameIn.focus();
+  if (editing) nameIn.focus();
+  else if (preHost) { probe(); nameIn.focus(); }
+  else { discover(); hostIn.focus(); }
   return d;
 }

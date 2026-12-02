@@ -27,6 +27,28 @@ function readVersion() {
 const JSON_LIMIT = 256 * 1024;
 const bad = msg => { throw new HttpError(400, msg); };
 
+// settings.colorSets: which catalog entries (www/js/colorsets/) the user wants.
+// Ids are short slugs; unknown ids are kept (the catalog lives in the browser
+// and may gain or rename entries), duplicates dropped, lists capped.
+export const COLORSET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+export const COLORSET_MAX = 400;
+const SETUP_STEP_RE = /^[a-z][a-z0-9-]{0,23}$/;
+export function validateColorSets(v) {
+  if (v === null) return null;
+  if (!v || typeof v !== "object" || Array.isArray(v)) bad("colorSets must be { holidays: [ids], teams: [ids] } or null");
+  const list = k => {
+    if (v[k] === undefined) return undefined;      // keep what is saved
+    const a = v[k];
+    if (!Array.isArray(a)) bad(`colorSets.${k} must be an array of ids`);
+    if (a.length > COLORSET_MAX) bad(`colorSets.${k} has too many entries (max ${COLORSET_MAX})`);
+    for (const x of a) if (typeof x !== "string" || !COLORSET_ID_RE.test(x)) bad(`colorSets.${k} entries must be short ids like "christmas" (got ${JSON.stringify(x).slice(0, 60)})`);
+    return [...new Set(a)];
+  };
+  const out = {};
+  for (const k of ["holidays", "teams"]) { const a = list(k); if (a) out[k] = a; }
+  return out;
+}
+
 export function createApp(opts = {}) {
   const o = {
     dataDir: opts.dataDir || process.env.DATA_DIR || path.join(REPO, "data"),
@@ -144,7 +166,13 @@ export function createApp(opts = {}) {
   // ---------- settings ----------
   const publicSettings = () => {
     const s = stores.settings.get();
-    return { location: s.location ?? null, ha: s.ha ? { url: s.ha.url, tokenSet: !!s.ha.token, ...(haOk !== undefined ? { ok: haOk } : {}) } : null };
+    return {
+      location: s.location ?? null,
+      ha: s.ha ? { url: s.ha.url, tokenSet: !!s.ha.token, ...(haOk !== undefined ? { ok: haOk } : {}) } : null,
+      colorSets: s.colorSets ?? null,
+      onboarded: s.onboarded === true,
+      setupStep: s.setupStep ?? null,
+    };
   };
   async function putSettings(b) {
     if (!b || typeof b !== "object" || Array.isArray(b)) bad("body must be an object");
@@ -169,7 +197,23 @@ export function createApp(opts = {}) {
         ha = { url, token };
       }
     }
-    await stores.settings.update(d => { if (loc !== undefined) d.location = loc; if (ha !== undefined) d.ha = ha; });
+    let colorSets, onboarded, setupStep;
+    if (b.colorSets !== undefined) colorSets = validateColorSets(b.colorSets);
+    if (b.onboarded !== undefined) {
+      if (typeof b.onboarded !== "boolean") bad("onboarded must be true or false");
+      onboarded = b.onboarded;
+    }
+    if (b.setupStep !== undefined) {
+      if (b.setupStep !== null && !(typeof b.setupStep === "string" && SETUP_STEP_RE.test(b.setupStep))) bad("setupStep must be a short step name or null");
+      setupStep = b.setupStep;
+    }
+    await stores.settings.update(d => {
+      if (loc !== undefined) d.location = loc;
+      if (ha !== undefined) d.ha = ha;
+      if (colorSets !== undefined) d.colorSets = colorSets && { holidays: [], teams: [], ...(d.colorSets || {}), ...colorSets };
+      if (onboarded !== undefined) d.onboarded = onboarded;
+      if (setupStep !== undefined) d.setupStep = setupStep;
+    });
     if (ha !== undefined) { rebuildHa(); controllers.lastHaPoll = 0; }
     if (loc !== undefined) scheduler.warnedNoLocation = false;
     return publicSettings();

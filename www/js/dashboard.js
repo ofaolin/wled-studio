@@ -45,9 +45,12 @@ const house = createHouseView(main.querySelector("#house"), { controllers: () =>
 /* ---------------------------------------------------------- data */
 async function loadAll() {
   try {
-    const [c, s] = await Promise.all([api.controllers.list(), api.status().catch(() => ({}))]);
+    const [c, s, st] = await Promise.all([api.controllers.list(), api.status().catch(() => ({})), api.settings.get().catch(() => null)]);
     controllers = c.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     statuses = s || {};
+    // a fresh install (no controllers, setup never started) goes to the setup wizard
+    if (st && !st.onboarded && !st.setupStep && !controllers.length && !loaded) { location.replace("setup.html"); return; }
+    if (st) setupBanner(st);
     loaded = true;
     try { localStorage.setItem(SK_KEY, String(controllers.length)); } catch {}
     renderCards();
@@ -82,6 +85,28 @@ async function loadSide() {
 }
 const nameFor = (cid, ps) => cachedPresets(cid)?.list?.find(p => p.id === ps)?.name;
 const dotFor = id => { const c = controllers.find(x => x.id === id); return c ? `<span class="mini-dot" style="background:${esc(c.color)}" title="${esc(c.name)}"></span>` : ""; };
+
+/* ------------------------------------------------- setup banner */
+// Not set up yet but already in use (an upgrade from before the setup wizard, or setup
+// left half way): a one-time banner. Dismissing it counts as set up.
+function setupBanner(st) {
+  let el = main.querySelector("#setup-banner");
+  if (st.onboarded) { el?.remove(); return; }
+  if (el) return;
+  const resume = !!st.setupStep;
+  el = h("section", { class: "card setup-banner", id: "setup-banner", "aria-labelledby": "setup-banner-t" });
+  const sw = ["#ff3030", "#30ff60", "#ffd040", "#3080ff", "#ff40c0"];
+  el.innerHTML = `<span class="setup-banner-art csp-strip" aria-hidden="true">${sw.map(c => `<i style="--c:${c}"></i>`).join("")}</span>
+    <div class="setup-banner-text"><b id="setup-banner-t">${resume ? "Finish setting up" : "Choose your holidays and teams"}</b>
+      <span>${resume ? "Pick up the setup where you left it." : "Pick which holidays and sports teams get ready-made color sets in the studio."}</span></div>
+    <div class="setup-banner-actions"><a class="btn btn-sm btn-primary" href="${resume ? "setup.html" : "setup.html?step=holidays"}">${resume ? "Continue setup" : "Choose"}</a>
+      <button class="icon-btn icon-btn-sm ghost" type="button" data-dismiss aria-label="Dismiss">${icon("x")}</button></div>`;
+  el.querySelector("[data-dismiss]").onclick = async () => {
+    el.remove();
+    try { await api.settings.put({ onboarded: true, setupStep: null }); } catch (e) { toast("Couldn't save: " + e.message, { kind: "error" }); }
+  };
+  main.querySelector("#house").before(el);
+}
 
 /* --------------------------------------------------------- cards */
 function renderCards() {

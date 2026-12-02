@@ -40,7 +40,8 @@ www/               the web app, no build step, plain ES modules
   studio.html      per-controller scene builder (the v1 app, restyled) ?c=<id>
   layout.html      layout designer / viewer
   schedules.html   schedules
-  settings.html    controllers, Home Assistant, location, about
+  settings.html    controllers, Home Assistant, location, color sets, about
+  setup.html       first-run setup wizard
   css/             tokens.css, base.css, components.css (shared design system)
   js/              shared modules (api.js, shell.js, sse.js, ui.js, ...)
   js/layout/       layout designer modules
@@ -93,7 +94,12 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
 }]}
 
 // settings.json   (the HA token is NEVER sent to the browser)
-{ location: { lat, lon } | null, ha: { url, token } | null }
+{ location: { lat, lon } | null, ha: { url, token } | null,
+  colorSets: null | { holidays: ["christmas", ...], teams: ["nfl-den", ...] },  // catalog ids (www/js/colorsets/);
+                               // null = never chosen → the app uses the US default holidays and no teams
+  onboarded: true,             // the setup wizard was finished or its dashboard banner dismissed (missing = false)
+  setupStep: null | "holidays" // the wizard step in progress (so a reload resumes it)
+}
 
 // layouts.json
 { layouts: [ Layout ] }
@@ -174,8 +180,11 @@ POST   /api/schedules/:id/run              → run now
 GET    /api/schedules/upcoming?days=7      → { next: [{ scheduleId, at }] }
 GET    /api/log?limit=100                  → { entries: [{ at, kind, controllerId?, scheduleId?, ok, msg }] }
 
-GET    /api/settings                       → { location, ha: { url, tokenSet: bool, ok?: bool } }
-PUT    /api/settings                       body { location?, ha?: { url, token? } }
+GET    /api/settings                       → { location, ha: { url, tokenSet: bool, ok?: bool }, colorSets, onboarded: bool, setupStep }
+PUT    /api/settings                       body { location?, ha?: { url, token? }, colorSets?, onboarded?: bool, setupStep?: string|null }
+                                    colorSets: null, or { holidays?, teams? }: arrays (≤ 400) of ids /^[a-z0-9][a-z0-9._-]{0,47}$/,
+                                    deduped; a list left out keeps its saved value. Unknown ids are kept (the catalog is
+                                    the browser's). setupStep: /^[a-z][a-z0-9-]{0,23}$/ or null
 POST   /api/ha/test                        body {url?, token?} (default: saved) → { ok, version?, error? }
 GET    /api/ha/entities?domain=switch,light,input_boolean → { entities: [{ entity_id, name, state }] }
 
@@ -330,7 +339,29 @@ and calls `/__emu/power` on the linked emulator.
   `www/css/`, shared header/nav in `www/js/shell.js`.
 - Pages: Dashboard (controller cards: status, outlet, power, brightness,
   live mini-strip, quick presets) · Studio (per controller) · Layouts ·
-  Schedules · Settings.
+  Schedules · Settings · Setup.
+- **Setup wizard** (`setup.html`, `js/setup.js`): Welcome → Controllers (discover
+  + add by address via `controller-dialog.js`) → Smart outlets (HA URL/token/test,
+  an outlet per controller) → Location → Holidays → Teams → Done. Everything is
+  saved as you go (`setupStep` holds the step; `?step=<id>` opens one); Done sets
+  `onboarded`. `/` sends a fresh install (no controllers, `onboarded` false, no
+  `setupStep`) to the wizard; otherwise a not-onboarded dashboard shows a one-time
+  banner ("Choose your holidays and teams" for upgrades, "Finish setting up" for a
+  wizard left half way); dismissing it sets `onboarded`. Settings → "Run setup again".
+- **Color-set catalog** (`js/colorsets/`): `holidays.js` (holidays/observances:
+  `{ id, name, date "MM-DD"|null, when, region, tags, usDefault?, sets }`),
+  `teams.js` (`leagues` + teams: `{ id "<league>-<abbr>", league, conf?, city, name,
+  full, colors: official print colors incl. black, sets? }`) and `catalog.js`
+  (helpers: `ledColor`/`ledColors` turn print colors into LED colors — black dropped as
+  a gap, dark colors brightened; `resolve(colorSets)`; `holidaysInOrder`;
+  `studioGroups`; `matchTeam`). They are plain scripts that only touch
+  `globalThis.WLED_COLORSETS`, so the classic studio, ES modules (`colorsets/index.js`
+  re-exports everything) and Node tests share the same files. Pickers:
+  `js/colorset-picker.js` (`holidayPicker`, `teamPicker`), used by the wizard and
+  Settings. The studio's pattern builder imports the catalog after first paint and
+  shows Everyday, the chosen holidays (next one first, starting 3 days back, wrapping
+  the year; year-round ones first), one "Teams" group, then ★ My sets; direct mode
+  (`?host=`) uses the US defaults.
 - Live updates via `/api/events` (SSE) + each controller's `/c/:id/ws`.
 - Studio ↔ layout view: `studio.html` exposes `window.studioBuild = { getLayers(), count, focus,
   controllerId, mount (#studio-layout, hidden until used), onChange(fn) → unsub, colors(tSec?) →

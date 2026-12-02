@@ -10,7 +10,11 @@
 // the first few LEDs when the strip isn't a whole number of repeats.
 // Ready-made color sets for the pattern builder, grouped for the dropdown.
 // "Off" can't be a color (black LEDs are just dark); use Quick fill's gaps
-// for black. Holidays are in calendar order.
+// for black. Only "Everyday" is built in: the holiday and team groups come
+// from the catalog (js/colorsets/) for the holidays and teams chosen in setup /
+// Settings → Color sets (settings.colorSets), loaded after the first paint by
+// loadColorSets() below. Order: Everyday, holidays with the next one first,
+// Teams, then ★ My sets.
 const SETS = {
   "Everyday": {
     "Rainbow": ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#0060ff", "#8000ff"],
@@ -25,131 +29,10 @@ const SETS = {
     "Neon": ["#ff00a0", "#00ffff", "#a0ff00", "#ff6000"],
     "Northern lights": ["#00ff60", "#00c0a0", "#6000ff", "#a000ff"],
   },
-  // Team colors, tuned for LEDs (black can't light, so it's left to Quick fill's
-  // gaps; LED blues/reds are pushed a little brighter than the print colors).
-  "Utah Utes": {
-    "Crimson & white": ["#e00010", "#ffffff"],
-    "Crimson": ["#e00010", "#ff3030"],
-    "Game day": ["#e00010", "#ffffff", "#e00010", "#909090"],
-  },
-  "Utah Mammoth": {
-    "Mountain blue & white": ["#4aa8ff", "#ffffff"],
-    "Mountain blue": ["#4aa8ff", "#1a70e0"],
-    "Ice night": ["#4aa8ff", "#ffffff", "#1a70e0"],
-  },
-  "Church year (liturgical colors)": {
-    "All seasons": ["#6000c0", "#ffffff", "#c00020", "#00a020", "#ff60a0"],
-    "Ordinary Time": ["#00a020", "#60ff40"],
-  },
-  "New Year's": {
-    "Gold & silver": ["#ffb000", "#c8dcff"],
-    "Midnight": ["#0010a0", "#ffb000", "#ffffff"],
-    "Champagne": ["#ffc040", "#ffe0a0", "#ffffff"],
-    "Neon party": ["#ff00c0", "#00e0ff", "#ffc000"],
-  },
-  "Epiphany": {
-    "Star of Bethlehem": ["#ffc040", "#ffffff"],
-    "Three Kings": ["#ffb000", "#8000c0", "#c00020"],
-  },
-  "Valentine's Day": {
-    "Red & pink": ["#ff0000", "#ff2080"],
-    "Candy hearts": ["#ff60a0", "#ff0000", "#ffffff", "#c080ff"],
-    "Roses": ["#b00000", "#ff2050", "#ff90a0"],
-  },
-  "Mardi Gras": {
-    "Purple, gold & green": ["#8000ff", "#ffb000", "#00c000"],
-    "Carnival": ["#8000ff", "#ffb000", "#00c000", "#ff00a0"],
-  },
-  "St. Patrick's Day": {
-    "Shamrock": ["#00c000", "#80ff40"],
-    "Irish flag": ["#00c000", "#ffffff", "#ff6000"],
-    "Pot of gold": ["#00c000", "#ffb000"],
-  },
-  "Lent & Ash Wednesday": {
-    "Lenten purple": ["#6000c0", "#a060ff"],
-    "Ashes": ["#6000c0", "#806080"],
-  },
-  "Palm Sunday": {
-    "Palms": ["#00a020", "#60ff40"],
-    "Palms & red": ["#00a020", "#c00020"],
-  },
-  "Holy Week & Good Friday": {
-    "Passion red": ["#a00010", "#ff0000"],
-    "Good Friday": ["#a00010", "#5000a0"],
-  },
-  "Easter": {
-    "Pastel eggs": ["#ff9ad5", "#fff080", "#c8a0ff", "#a0ffc8", "#90d0ff"],
-    "Spring": ["#c8a0ff", "#fff080", "#a0ffc8"],
-    "Chicks & bunnies": ["#ffe000", "#ffffff", "#ff9ad5"],
-    "He is risen: white & gold": ["#ffffff", "#ffc040"],
-    "Easter sunrise": ["#ff6000", "#ffb000", "#ffffff", "#80c0ff"],
-    "Lilies": ["#ffffff", "#fff0a0", "#40c040"],
-  },
-  "Ascension": {
-    "Heavenward": ["#ffffff", "#80c0ff", "#ffc040"],
-  },
-  "Pentecost": {
-    "Tongues of fire": ["#ff0000", "#ff6000", "#ffb000"],
-    "Spirit": ["#ff0000", "#ffffff"],
-  },
-  "Trinity Sunday": {
-    "Trinity": ["#ffffff", "#ffc040", "#00a020"],
-  },
-  "Earth Day": {
-    "Earth": ["#00a000", "#0060ff", "#40ff20"],
-    "Leaves": ["#00c000", "#80ff00", "#ffe000"],
-  },
-  "4th of July & patriotic": {
-    "Red, white & blue": ["#ff0000", "#ffffff", "#0030ff"],
-    "Fireworks": ["#ff0000", "#ffffff", "#0030ff", "#ffb000"],
-    "Stars": ["#0030ff", "#ffffff"],
-    "Stripes": ["#ff0000", "#ffffff"],
-  },
-  "Halloween": {
-    "Pumpkin & purple": ["#ff5000", "#8000ff"],
-    "Spooky": ["#ff5000", "#8000ff", "#20ff00"],
-    "Candy corn": ["#ffd000", "#ff6000", "#ffffff"],
-    "Haunted": ["#8000ff", "#20ff00"],
-    "Blood moon": ["#ff0000", "#ff4000"],
-    "Jack-o'-lantern": ["#ff5000", "#ffa000"],
-  },
-  "All Saints' Day": {
-    "Saints": ["#ffffff", "#ffc040"],
-    "Saints & martyrs": ["#ffffff", "#ffc040", "#c00020"],
-  },
-  "Thanksgiving & autumn": {
-    "Harvest": ["#ff6000", "#ffa000", "#b00020", "#ffd060"],
-    "Autumn leaves": ["#ff2000", "#ff7000", "#ffc000"],
-    "Cranberry & gold": ["#c00030", "#ffb000"],
-  },
-  "Advent": {
-    "Advent candles": ["#6000c0", "#6000c0", "#ff60a0", "#6000c0"],
-    "Advent blue": ["#0020a0", "#4080ff", "#ffffff"],
-    "Waiting & hope": ["#6000c0", "#ff60a0", "#ffffff"],
-  },
-  "St. Nicholas Day": {
-    "Bishop's red & gold": ["#c00020", "#ffc040", "#ffffff"],
-  },
-  "Christmas": {
-    "Red & green": ["#ff0000", "#00ff20"],
-    "Red, green & white": ["#ff0000", "#00ff20", "#ffffff"],
-    "Classic C9 multicolor": ["#ff0000", "#00c000", "#0040ff", "#ff8000", "#ff00a0"],
-    "Old-fashioned": ["#ff0000", "#00c000", "#ffb000", "#0040ff"],
-    "Candy cane": ["#ff0000", "#ffffff"],
-    "Icicles": ["#ffffff", "#a0d8ff", "#4080ff"],
-    "Gold & red": ["#ffb000", "#ff0000"],
-    "Evergreen & gold": ["#00a020", "#ffb000"],
-    "Warm white & red": ["#ffb060", "#ff0000"],
-    "Nativity": ["#ffc040", "#ffffff", "#0020a0"],
-    "Silent night": ["#0020a0", "#ffffff", "#ffc040"],
-  },
-  "Winter": {
-    "Snow": ["#ffffff", "#c8e8ff"],
-    "Frost": ["#ffffff", "#60c0ff", "#a000ff"],
-  },
 };
+let setsLoaded = false;
 const setColors = v => { const [g, n] = v.split("|"); return SETS[g] && SETS[g][n]; };
-let colors = SETS.Christmas["Red, green & white"].slice(), paint = 0, cells = [0, 1, 2];
+let colors = ["#ff0000", "#00ff20", "#ffffff"], paint = 0, cells = [0, 1, 2];
 const cellColor = i => i < 0 ? null : colors[i];
 function runs() {
   const out = []; let i = 0;
@@ -254,17 +137,29 @@ $("#paints").addEventListener("input", e => {
 // ---- color-set picker: groups on the left, that group's sets on the right ----
 // "★ My sets" are your own (shared, in the studio file). The chosen group is
 // remembered in this browser so the list doesn't jump back to the top.
-let setGroup = ui.setGroup || "Christmas", setPicked = null;
+let setGroup = ui.setGroup || "Everyday", setPicked = null;
 const groupSets = g => g === "★ My sets" ? Object.fromEntries(store.mySets.map(x => [x.name, x.colors])) : (SETS[g] || {});
 const strip = cs => `<span class="strip">${cs.map(c => `<i style="background:${c}"></i>`).join("")}</span>`;
 // The same picker appears in the pattern builder and, as a popup, in the custom
 // effect builder; both remember the same group.
-const groupsHtml = () => ["★ My sets", ...Object.keys(SETS)].map(g => `<button class="gi${g === setGroup ? " sel" : ""}" data-g="${esc(g)}" title="Show the ${esc(g)} color sets">${esc(g)}<span class="n">${Object.keys(groupSets(g)).length}</span></button>`).join("");
+const groupsHtml = () => [...Object.keys(SETS), "★ My sets"].map(g => `<button class="gi${g === setGroup ? " sel" : ""}" data-g="${esc(g)}" title="Show the ${esc(g)} color sets">${esc(g)}<span class="n">${Object.keys(groupSets(g)).length}</span></button>`).join("");
 function setsHtml(isSel, emptyMine) {
   const sets = groupSets(setGroup), mine = setGroup === "★ My sets";
   return Object.entries(sets).map(([n, cs]) => `<button class="si${isSel(n, cs) ? " sel" : ""}" data-set="${esc(n)}" title="Use these colors: ${esc(n)}">${strip(cs)}<span class="nm">${esc(n)}</span>${mine ? `<span class="x" data-delset="${esc(n)}" title="Delete this set">×</span>` : ""}</button>`).join("") ||
-    `<p class="muted" style="padding:6px">${mine ? emptyMine : "No sets."}</p>`;
+    `<p class="muted" style="padding:6px">${mine ? emptyMine : setsLoaded ? "No sets." : "Loading color sets…"}</p>`;
 }
+// The holidays and teams picked in setup (the server's settings.colorSets; the US
+// holidays when it has none, or in direct ?host= mode without the server).
+function loadColorSets() {
+  const pick = SERVER_MODE ? fetch("/api/settings", { headers: { Accept: "application/json" } }).then(r => r.ok ? r.json() : null).then(s => s && s.colorSets).catch(() => null) : Promise.resolve(null);
+  return Promise.all([import(new URL("js/colorsets/index.js", location.href).href), pick]).then(([cat, cs]) => {
+    for (const [g, sets] of cat.studioGroups(cs, new Date())) SETS[g] = sets;
+    setsLoaded = true;
+    if (!SETS[setGroup] && setGroup !== "★ My sets") setGroup = Object.keys(SETS)[1] || "Everyday";
+    renderSetGroups(); renderSetList();
+  }).catch(e => { setsLoaded = true; console.warn("color sets:", e); renderSetList(); });
+}
+setTimeout(loadColorSets, 0);
 function renderSetGroups() { for (const id of ["#setgroups", "#esetgroups"]) { const el = $(id); if (el) el.innerHTML = groupsHtml(); } }
 function renderSetList() {
   $("#setlist").innerHTML = setsHtml(n => setPicked === setGroup + "|" + n, "No sets of your own yet. Pick colors below, then Save as my set…");

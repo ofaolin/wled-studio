@@ -1,13 +1,16 @@
-// Settings: controllers, Home Assistant, location, about.
+// Settings: controllers, Home Assistant, location, color sets (holidays + teams), about.
 import { mountShell } from "./shell.js";
 import { api } from "./api.js";
 import { subscribe } from "./sse.js";
-import { icon, esc, h, toast, fmt, withBusy, confirmDialog } from "./ui.js";
+import { icon, esc, h, toast, fmt, withBusy, confirmDialog, debounce } from "./ui.js";
 import { openControllerDialog } from "./controller-dialog.js";
 import { sunTimes } from "./sun.js";
+import { holidayPicker, teamPicker, saveColorSets } from "./colorset-picker.js";
+import { resolve } from "./colorsets/index.js";
 
-const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant outlets and your location." });
-const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["location", "Location", "pin"], ["about", "About", "info"]];
+const setupAgain = h("a", { class: "btn btn-subtle", href: "setup.html?step=welcome", "data-setup-again": "" }); setupAgain.innerHTML = `${icon("sparkle")}<span>Run setup again</span>`;
+const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant outlets, your location and color sets.", actions: [setupAgain] });
+const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["about", "About", "info"]];
 main.insertAdjacentHTML("beforeend", `
   <div class="settings">
     <nav class="settings-nav" aria-label="Settings sections">${SECTIONS.map(([id, n, ic]) => `<a href="#${id}" data-sec="${id}">${icon(ic)}<span>${n}</span></a>`).join("")}</nav>
@@ -43,6 +46,16 @@ main.insertAdjacentHTML("beforeend", `
           <div class="row wrap"><button class="btn btn-primary" type="submit">Save</button><button class="btn" type="button" data-geo>${icon("pin")}<span>Use my location</span></button>
             <button class="btn btn-ghost" type="button" data-clear>Clear</button></div>
         </form>
+      </section>
+      <section class="settings-sec" id="colorsets" aria-labelledby="h-cs">
+        <div class="sec-head"><div><h2 id="h-cs">Color sets</h2><p class="sec-sub">The holidays and teams whose colors the studio's pattern builder offers. Changes save right away.</p></div>
+          <span class="small dim" id="cs-state" aria-live="polite"></span></div>
+        <div class="tabs" role="tablist" aria-label="Color sets">
+          <button class="tab" role="tab" id="cs-tab-h" aria-controls="cs-holidays" aria-selected="true" data-cstab="holidays">${icon("calendar")}<span>Holidays</span> <span class="badge" id="cs-nh"></span></button>
+          <button class="tab" role="tab" id="cs-tab-t" aria-controls="cs-teams" aria-selected="false" tabindex="-1" data-cstab="teams">${icon("star")}<span>Teams</span> <span class="badge" id="cs-nt"></span></button>
+        </div>
+        <div class="card card-pad cs-panel" id="cs-holidays" role="tabpanel" aria-labelledby="cs-tab-h"><div class="sk-line" style="width:40%"></div></div>
+        <div class="card card-pad cs-panel" id="cs-teams" role="tabpanel" aria-labelledby="cs-tab-t" hidden></div>
       </section>
       <section class="settings-sec" id="about" aria-labelledby="h-about">
         <div class="sec-head"><div><h2 id="h-about">About</h2></div></div>
@@ -165,6 +178,7 @@ async function loadSettings() {
     renderHaState();
     $("#lat").value = settings.location?.lat ?? ""; $("#lon").value = settings.location?.lon ?? "";
     renderSun();
+    initColorSets();
   } catch (e) { toast("Couldn't load settings: " + e.message, { kind: "error" }); }
 }
 function renderHaState() {
@@ -243,6 +257,31 @@ $("[data-geo]").onclick = e => {
     toast(err.code === 1 ? "Location permission was denied" : "Couldn't get your location: " + err.message, { kind: "error" });
   }, { timeout: 15000, maximumAge: 600000 });
 };
+
+/* ------------------------------------------- color sets */
+let cs = null, csSeq = 0;
+function initColorSets() {
+  if (cs) return;
+  cs = resolve(settings.colorSets);
+  const counts = () => { $("#cs-nh").textContent = cs.holidays.length; $("#cs-nt").textContent = cs.teams.length; };
+  const save = debounce(async () => {
+    const seq = ++csSeq; $("#cs-state").textContent = "Saving…";
+    try { await saveColorSets(cs); if (seq === csSeq) $("#cs-state").innerHTML = `<span class="good">${icon("check")} Saved</span>`; }
+    catch (e) { if (seq === csSeq) $("#cs-state").innerHTML = `<span class="bad">Couldn't save: ${esc(e.message)}</span>`; }
+  }, 400);
+  holidayPicker($("#cs-holidays"), { selected: cs.holidays, onChange: ids => { cs.holidays = ids; counts(); save(); } });
+  teamPicker($("#cs-teams"), { selected: cs.teams, onChange: ids => { cs.teams = ids; counts(); save(); } });
+  counts();
+}
+const csTabs = [...main.querySelectorAll("[data-cstab]")];
+const pickTab = (b, focus) => {
+  csTabs.forEach(t => { const on = t === b; t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; $("#cs-" + t.dataset.cstab).hidden = !on; });
+  if (focus) b.focus();
+};
+csTabs.forEach((b, i) => {
+  b.onclick = () => pickTab(b);
+  b.onkeydown = e => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); pickTab(csTabs[(i + (e.key === "ArrowRight" ? 1 : csTabs.length - 1)) % csTabs.length], true); } };
+});
 
 /* ------------------------------------------- about */
 api.health().then(r => {

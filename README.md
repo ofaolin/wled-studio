@@ -30,8 +30,12 @@ docker run -d --name wled-studio --restart unless-stopped \
   ghcr.io/ofaolin/wled-studio:latest
 ```
 
-Open `http://<docker host>:8080/`, then **Add controller** (type its address, or *Find controllers* to
-discover them on the network). Give each controller a DHCP reservation so its address doesn't change.
+Open `http://<docker host>:8080/`. The first visit starts a short **setup**: add your controllers (found on the
+network, or by address), optionally connect Home Assistant and pick each controller's smart outlet, set your
+location for sunrise/sunset schedules, then choose which holidays (the common US ones are preselected; there are
+70+ from many traditions) and which sports teams (NFL, NBA, WNBA, MLB, NHL, MLS, NWSL, college, Premier League and
+more) get ready-made color sets in the studio. Change any of it later in Settings (*Color sets*, *Run setup again*).
+Give each controller a DHCP reservation so its address doesn't change.
 Images are published for `amd64`, `arm64` and `arm/v7` (Raspberry Pi).
 
 Everything the studio keeps — controllers, schedules, layouts, settings — is in `/data` (JSON files, written
