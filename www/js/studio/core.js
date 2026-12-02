@@ -92,8 +92,17 @@ async function uploadFile(path, text) {
   const r = await queued(() => timedFetch(BASE + "/upload", { method: "POST", body: fd }, 30000));
   if (!r.ok) throw new Error("upload of " + path + " → HTTP " + r.status);
 }
+// A busy controller answers 503: retry a few times, like api() does
+async function fetchRetry503(url) {
+  for (let t = 0; ; t++) {
+    const r = await queued(() => timedFetch(url, { cache: "no-store" }));
+    if (r.status !== 503 || t >= 4) return r;
+    if ((await r.clone().json().catch(() => ({}))).power === "off") return r;   // powered off: no point retrying
+    await sleep(150 * (t + 1));
+  }
+}
 async function readLock() {
-  const r = await queued(() => timedFetch(BASE + LOCK_FILE, { cache: "no-store" }));
+  const r = await fetchRetry503(BASE + LOCK_FILE);
   if (r.status === 404) return {};
   if (!r.ok) throw new Error("lock → HTTP " + r.status);
   try { return await r.json(); } catch { return {}; }
@@ -146,7 +155,7 @@ function normStore(d) {
 }
 let store = normStore({});
 // null = couldn't read it (so nothing may be written over it); {} = there's no file yet
-const fetchStore = () => queued(() => timedFetch(BASE + STORE_FILE, { cache: "no-store" })).then(r => r.ok ? r.json() : r.status === 404 ? {} : null).catch(() => null);
+const fetchStore = () => fetchRetry503(BASE + STORE_FILE).then(r => r.ok ? r.json() : r.status === 404 ? {} : null).catch(() => null);
 async function loadStore() { const d = await fetchStore(); if (d) { store = normStore(d); storePending.forEach(f => f(store)); cacheSet("store", store); } return !!d; }
 // Changes show (and are cached in this browser) immediately; they're queued
 // and written in batches: under the lock, onto a fresh copy of the file, so
