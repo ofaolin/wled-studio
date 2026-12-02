@@ -34,6 +34,7 @@
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-pixel: "Silkscreen", ui-monospace, monospace;   /* small accents only: logo, section labels */
+  --fs-pixel: 16px;   /* Silkscreen is drawn on an 8 px grid: only multiples of 8 stay crisp at every DPR */
   --fs-xs: 11px;
   --fs-sm: 12px;
   --fs-md: 14px;

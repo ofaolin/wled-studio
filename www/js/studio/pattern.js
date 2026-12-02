@@ -196,15 +196,40 @@ addEventListener("resize", () => { placeRail(); drawTile(); });
 function renderCells() {
   $("#len").value = cells.length;
   $("#cells").innerHTML = cells.map((c, i) => `<div class="cell${c < 0 ? " offc" : ""}" data-c="${i}" style="${c >= 0 ? "background:" + colors[c] : ""}" title="LED ${i + 1} of the repeat: click or drag to paint">${i % 5 === 0 || i === cells.length - 1 ? `<span>${i + 1}</span>` : ""}</div>`).join("");
-  const r = runs(), lit = cells.filter(c => c >= 0).length;
-  $("#unitinfo").textContent = `· ${lit} lit, ${cells.length - lit} off · repeats ${COUNT ? Math.floor(COUNT / cells.length) : "?"}× · makes ${r.length} layer${r.length === 1 ? "" : "s"}`;
-  $("#pmsg").textContent = r.length > MAXSEG ? `That's ${r.length} color blocks. This controller allows ${MAXSEG} layers, so simplify the pattern.` : "";
+  renderPatInfo();
   drawTile();
 }
+// "· 2 lit, 1 off · repeats 100× · makes 2 layers" for the chosen Where, and a
+// warning when the result wouldn't fit the controller's layer (segment) limit
+function renderPatInfo() {
+  const r = runs(), lit = cells.filter(c => c >= 0).length, rs = COUNT ? whereRanges() : [];
+  const reps = rs.reduce((t, [a, b]) => t + Math.floor((b - a) / cells.length), 0);
+  const n = COUNT ? patternLayers().length : r.length, add = $("#pmode").value === "add";
+  $("#unitinfo").textContent = `· ${lit} lit, ${cells.length - lit} off · repeats ${COUNT ? reps : "?"}× · makes ${n} layer${n === 1 ? "" : "s"}`;
+  $("#pmsg").textContent = (add ? L.length : 0) + n <= MAXSEG ? ""
+    : add && n <= MAXSEG ? `On top of your ${L.length} layers that makes ${L.length + n}. This controller allows ${MAXSEG} layers, so pick Replace or simplify the pattern.`
+    : `That's ${n} layers${rs.length > 1 ? ` (${r.length} color blocks × ${rs.length} ranges)` : ""}. This controller allows ${MAXSEG} layers, so simplify the pattern.`;
+}
+// The strip under the boxes: for the whole strip, a close-up of the pattern
+// repeating; for part of it, the whole strip as it would look afterwards, the
+// LEDs outside Where dimmed and Where's range(s) underlined.
 function drawTile() {
-  const cv = $("#tile"), H = 16, [ctx, W] = sizeCanvas(cv, H), n = Math.max(cells.length * 4, 60), px = W / n;
+  const cv = $("#tile"), H = 16, [ctx, W] = sizeCanvas(cv, H);
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
-  for (let p = 0; p < n; p++) { const c = cellColor(cells[p % cells.length]); if (c) { ctx.fillStyle = c; ctx.fillRect(p * px + .5, 2, Math.max(px - 1, 1), H - 4); } }
+  if ($("#pover").value === "all" || !COUNT) {
+    const n = Math.max(cells.length * 4, 60), px = W / n;
+    for (let p = 0; p < n; p++) { const c = cellColor(cells[p % cells.length]); if (c) { ctx.fillStyle = c; ctx.fillRect(p * px + .5, 2, Math.max(px - 1, 1), H - 4); } }
+    return;
+  }
+  const rs = whereRanges(), layers = ($("#pmode").value === "add" ? L : []).concat(patternLayers()), px = W / COUNT;
+  const inside = p => rs.some(([a, b]) => p >= a && p < b);
+  for (let p = 0; p < COUNT; p++) {
+    const c = colorAt(layers, p); if (!c) continue;
+    ctx.globalAlpha = inside(p) ? 1 : .4; ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+    ctx.fillRect(p * px, 1, Math.max(px, 1), H - 6);
+  }
+  ctx.globalAlpha = 1; ctx.fillStyle = "#6aa8ff";
+  for (const [a, b] of rs) ctx.fillRect(a * px, H - 3, Math.max((b - a) * px, 1), 3);
 }
 $("#paints").addEventListener("click", e => {
   const del = e.target.closest("[data-del]");
@@ -262,7 +287,7 @@ $("#setlist").addEventListener("click", e => {
   const b = e.target.closest("[data-set]"); if (!b) return;
   const cs = groupSets(setGroup)[b.dataset.set]; if (!cs) return;
   colors = cs.slice(); paint = 0; setPicked = setGroup + "|" + b.dataset.set;
-  $("#qfill").click();          // redraw the boxes with the new colors (Quick fill's widths)
+  quickFill();                  // redraw the boxes with the new colors (Quick fill's widths)
   renderPaints(); renderSetList();
 });
 $("#savemyset").onclick = () => {
@@ -307,20 +332,95 @@ $("#lenplus").onclick = () => setLen(cells.length + 1);
 document.querySelector(".qfill").addEventListener("click", e => {
   const b = e.target.closest("[data-step]"); if (!b) return;
   const el = $("#" + b.dataset.step); el.value = clamp((+el.value || 0) + +b.dataset.d, +el.min, +el.max);
-  $("#qfill").click();
+  quickFill();
 });
-["#qw", "#qg"].forEach(id => $(id).addEventListener("change", () => $("#qfill").click()));
-$("#qfill").onclick = () => {
+// the boxes follow the numbers as you type (no Fill button)
+["#qw", "#qg"].forEach(id => $(id).addEventListener("input", quickFill));
+function quickFill() {
   const w = Math.max(1, +$("#qw").value || 1), g = Math.max(0, +$("#qg").value || 0);
   cells = colors.flatMap((_, i) => Array(w).fill(i).concat(Array(g).fill(-1))).slice(0, 64);
   renderCells();
-};
-// The layers the pattern builder would make (fx defaults to the builder's effect)
-function patternLayers(fx = patFx) {
-  const r = runs(), src = L[focus], [a, b] = $("#pover").value === "focus" && src ? [src.start, src.stop] : [0, COUNT];
+}
+
+// ---- Where the pattern goes ----
+// "all" (the whole strip), "focus" (the selected layer's LEDs), or a run or
+// section of a layout that includes this controller ("r:<layout>:<run>",
+// "s:<layout>:<section>"; server mode only, read from /api/layouts each time
+// the builder opens). A section with several ranges gets the pattern in each
+// range, every range starting with the pattern's first box, so the pieces
+// (e.g. two windows) match.
+let whereGroups = [];            // [{ name, runs: [{ v, label, ranges }], sections: [...] }]
+const whereOpts = new Map();     // value → { label, ranges: [[start, stop)…] }
+let pmodeTouched = false;        // the user picked a Result themselves since the builder opened
+const ledsText = rs => "LEDs " + rs.slice(0, 3).map(([a, b]) => b - a > 1 ? `${a}–${b - 1}` : `${a}`).join(", ") + (rs.length > 3 ? ` +${rs.length - 3} more` : "");
+// sorted, overlaps merged, clipped to the strip
+function cleanRanges(rs) {
+  const out = [];
+  for (const [a, b] of rs.map(([a, b]) => [clamp(a | 0, 0, COUNT), clamp(b | 0, 0, COUNT)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+function whereRanges(v = $("#pover").value) {
+  const src = L[focus];
+  if (v === "focus" && src) return cleanRanges([[src.start, src.stop]]);
+  const o = whereOpts.get(v);
+  return cleanRanges(o ? o.ranges : [[0, COUNT]]);
+}
+async function loadWhere() {
+  if (!SERVER_MODE || !CID) return;
+  const get = async url => { const r = await fetch(url, { headers: { Accept: "application/json" } }); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); };
+  try {
+    const list = ((await get("/api/layouts")).layouts || []).filter(l => (l.controllers || []).includes(CID));
+    const full = (await Promise.all(list.map(l => get("/api/layouts/" + encodeURIComponent(l.id)).catch(() => null)))).filter(Boolean);
+    whereOpts.clear();
+    whereGroups = full.map(lay => {
+      const g = { name: lay.name || "Layout", runs: [], sections: [] };
+      (lay.runs || []).forEach((r, i) => {
+        if (r.controllerId !== CID || !(r.count > 0)) return;
+        const ranges = [[r.start | 0, (r.start | 0) + (r.count | 0)]], v = `r:${lay.id}:${r.id ?? i}`, label = `${r.name || "Run"} · ${ledsText(ranges)}`;
+        g.runs.push({ v, label }); whereOpts.set(v, { label, ranges });
+      });
+      (lay.sections || []).forEach((s, i) => {
+        const ranges = (s.ranges || []).filter(x => Array.isArray(x) && x[1] > x[0]);
+        if (s.controllerId !== CID || !ranges.length) return;
+        const v = `s:${lay.id}:${s.id ?? i}`, label = `${s.name || "Section"} · ${ledsText(ranges)}`;
+        g.sections.push({ v, label }); whereOpts.set(v, { label, ranges });
+      });
+      return g;
+    }).filter(g => g.runs.length || g.sections.length);
+  } catch { /* no layouts: just the strip and the selected layer */ }
+}
+function renderWhere() {
+  const sel = $("#pover"), v = sel.value, s = L[focus];
+  const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+  sel.innerHTML = opt("all", `The whole strip${COUNT ? ` · LEDs 0–${COUNT - 1}` : ""}`) +
+    (s ? opt("focus", `The selected layer: ${label(s, focus)} · ${ledsText([[s.start, s.stop]])}`) : "") +
+    whereGroups.map(g => (g.runs.length ? `<optgroup label="${esc("Runs · " + g.name)}">${g.runs.map(o => opt(o.v, o.label)).join("")}</optgroup>` : "") +
+      (g.sections.length ? `<optgroup label="${esc("Sections · " + g.name)}">${g.sections.map(o => opt(o.v, o.label)).join("")}</optgroup>` : "")).join("");
+  sel.value = [...sel.options].some(o => o.value === v) ? v : "all";
+}
+// Anything but the whole strip adds on top by default, so the rest of your
+// build isn't erased; unless you picked a Result yourself this time.
+function syncResult() { if (!pmodeTouched) $("#pmode").value = $("#pover").value === "all" ? "replace" : "add"; }
+function wherePicked() { renderPatInfo(); drawTile(); if ($("#fxdlg").open && typeof drawFxPrev === "function") drawFxPrev(); }
+$("#pover").addEventListener("change", () => { syncResult(); wherePicked(); });
+$("#pmode").addEventListener("change", () => { pmodeTouched = true; wherePicked(); });
+function fits(n, replace) {
+  if ((replace ? 0 : L.length) + n <= MAXSEG) return true;
+  status(replace || n > MAXSEG ? `That makes ${n} layers; this controller allows ${MAXSEG}` : `That makes ${L.length + n} layers with your build; this controller allows ${MAXSEG}`, true);
+  return false;
+}
+
+// The layers the pattern builder would make (fx defaults to the builder's effect):
+// in each of Where's ranges, one WLED segment per color block, lighting the
+// block's width out of every repeat
+function patternLayers(fx = patFx, ranges = whereRanges()) {
+  const r = runs(), src = L[focus];
   const N = cells.length, tpl = src && src.fx === fx ? look(src) : { fx };
   const names = {}, out = [];
-  for (const x of r) {
+  for (const [a, b] of ranges) for (const x of r) {
     if (a + x.pos >= b) continue;
     names[x.c] = (names[x.c] || 0) + 1;
     out.push(newLayer({ ...structuredClone(tpl), n: `Color ${x.c + 1}${names[x.c] > 1 ? " #" + names[x.c] : ""}`,
@@ -332,9 +432,9 @@ function patternLayers(fx = patFx) {
 }
 $("#puse").onclick = () => {
   const r = runs(); if (!r.length) return status("The pattern is all off. Paint some colors first", true);
-  if (r.length > MAXSEG) return status(`Too many color blocks (${r.length}); this controller allows ${MAXSEG} layers`, true);
-  const replace = $("#pmode").value === "replace"; if (!replace && !room(r.length)) return;
-  const out = patternLayers();
+  const replace = $("#pmode").value === "replace", out = patternLayers();
+  if (!out.length) return status("There are no LEDs there for the pattern", true);
+  if (!fits(out.length, replace)) return;
   mark(true);
   if (replace) { L = out; focus = 0; } else { L.push(...out); focus = L.length - out.length; }
   checked.clear(); if (out.length > 1) out.forEach((_, i) => checked.add(focus + i));
@@ -358,16 +458,28 @@ $("#pload").onclick = () => {
   renderPaints(); renderCells(); status("Loaded the layers into the pattern builder");
 };
 const patdlg = $("#patdlg");
-$("#openpat").onclick = () => { patdlg.showModal(); drawTile(); placeRail(); };
+// Opening the builder: Where starts on the selected layer if it covers only
+// part of the strip, else the whole strip; Result follows Where (syncResult).
+$("#openpat").onclick = () => {
+  renderWhere();
+  const s = L[focus];
+  $("#pover").value = s && (s.start > 0 || s.stop < COUNT) ? "focus" : "all";
+  pmodeTouched = false; syncResult();
+  patdlg.showModal(); renderPatInfo(); drawTile(); placeRail();
+  loadWhere().then(() => { if (!patdlg.open) return; renderWhere(); wherePicked(); });
+};
 $("#closepat").onclick = () => patdlg.close();
 patdlg.addEventListener("click", e => { if (e.target === patdlg) patdlg.close(); });   // click on the backdrop
 $("#zones").onclick = () => {
-  const n = colors.length, replace = $("#pmode").value === "replace"; if (!replace && !room(n)) return;
-  const src = L[focus], [a, b] = $("#pover").value === "focus" && src ? [src.start, src.stop] : [0, COUNT];
-  const gap = Math.max(0, +$("#zgap").value || 0), size = (b - a - gap * (n - 1)) / n;
-  if (size < 1) return status("Not enough LEDs for that many zones", true);
-  const fx = patFx;
-  const out = colors.map((c, i) => newLayer({ fx, n: "Zone " + (i + 1), start: Math.round(a + i * (size + gap)), stop: i === n - 1 ? b : Math.round(a + i * (size + gap) + size), col: [rgb(c), [0, 0, 0], [0, 0, 0]] }));
+  // one block per color in each of Where's ranges
+  const n = colors.length, replace = $("#pmode").value === "replace", rs = whereRanges();
+  const gap = Math.max(0, +$("#zgap").value || 0), fx = patFx, out = [];
+  for (const [a, b] of rs) {
+    const size = (b - a - gap * (n - 1)) / n;
+    if (size < 1) return status("Not enough LEDs for that many zones", true);
+    colors.forEach((c, i) => out.push(newLayer({ fx, n: "Zone " + (out.length + 1), start: Math.round(a + i * (size + gap)), stop: i === n - 1 ? b : Math.round(a + i * (size + gap) + size), col: [rgb(c), [0, 0, 0], [0, 0, 0]] })));
+  }
+  if (!out.length || !fits(out.length, replace)) return;
   out.forEach(adaptColors);
   mark(true);
   if (replace) { L = out; focus = 0; } else { L.push(...out); focus = L.length - out.length; }

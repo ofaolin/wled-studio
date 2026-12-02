@@ -169,3 +169,126 @@ test("controller switcher and the matrix controller", async ({ page, stack }) =>
   await expect(page).toHaveURL(/c=c_roof/);
   await expect(page.locator("#status")).toContainText("300 LEDs", { timeout: 20000 });
 });
+
+// ---------- pattern builder: Where / Result / Quick fill ----------
+const where = page => page.locator("#pover"), result = page => page.locator("#pmode");
+async function openBuilder(page) {
+  await page.locator("#openpat").click();
+  await expect(page.locator("#patdlg")).toBeVisible();
+}
+
+test("pattern builder: Where starts on a partial selected layer; Result follows Where unless you pick it", async ({ page, stack }) => {
+  await openStudio(page, stack);
+  await page.evaluate(() => { L = [newLayer(), newLayer({ start: 100, stop: 200 })]; focus = 1; checked.clear(); renderAll(); changed(); });
+  await openBuilder(page);
+  await expect(where(page)).toHaveValue("focus");
+  await expect(where(page).locator('option[value="focus"]')).toHaveText(/LEDs 100–199/);
+  await expect(result(page)).toHaveValue("add");
+  await where(page).selectOption("all");
+  await expect(result(page)).toHaveValue("replace");
+  await where(page).selectOption("focus");
+  await expect(result(page)).toHaveValue("add");
+  // an explicit choice sticks while the builder is open
+  await result(page).selectOption("replace");
+  await where(page).selectOption("all");
+  await where(page).selectOption("focus");
+  await expect(result(page)).toHaveValue("replace");
+  await page.locator("#closepat").click();
+  // reopened on a whole-strip layer: the whole strip, Replace (the explicit choice was for that session)
+  await page.evaluate(() => { focus = 0; renderAll(); });
+  await openBuilder(page);
+  await expect(where(page)).toHaveValue("all");
+  await expect(result(page)).toHaveValue("replace");
+  await page.locator("#closepat").click();
+  // the selected layer's LEDs only, on top of the build
+  await page.evaluate(() => { focus = 1; renderAll(); });
+  await openBuilder(page);
+  await page.evaluate(() => { colors = ["#ff0000", "#00ff00"]; cells = [0, 1, -1]; renderCells(); });
+  await page.locator("#puse").click();
+  await expect(page.locator("#patdlg")).toBeHidden();
+  const layers = await page.evaluate(() => L.map(s => ({ start: s.start, stop: s.stop, grp: s.grp, spc: s.spc })));
+  expect(layers.length).toBe(4);
+  expect(layers.slice(2)).toEqual([{ start: 100, stop: 200, grp: 1, spc: 2 }, { start: 101, stop: 200, grp: 1, spc: 2 }]);
+});
+
+test("pattern builder: no Fill button, Quick fill redraws the boxes as you type", async ({ page, stack }) => {
+  await openStudio(page, stack);
+  await openBuilder(page);
+  await expect(page.locator("#qfill")).toHaveCount(0);
+  const n = await page.evaluate(() => { colors = ["#ff0000", "#00ff00", "#0000ff"]; renderPaints(); return colors.length; });
+  await page.locator("#qw").fill("3");
+  await expect(page.locator("#cells .cell")).toHaveCount(n * 3);
+  await page.locator("#qg").fill("2");
+  await expect(page.locator("#cells .cell")).toHaveCount(n * 5);
+  await expect(page.locator("#cells .cell.offc")).toHaveCount(n * 2);
+  await page.locator('[data-step="qw"][data-d="1"]').click();
+  await expect(page.locator("#cells .cell")).toHaveCount(n * 6);
+  // hand edits aren't overwritten when the field loses focus afterwards
+  await page.locator("#qw").focus();
+  await page.evaluate(() => { paint = -1; renderPaints(); });           // the eraser
+  await page.locator('#cells .cell[data-c="0"]').click();
+  await page.locator("#qw").blur();
+  await expect(page.locator('#cells .cell[data-c="0"]')).toHaveClass(/offc/);
+  await expect(page.locator("#cells .cell")).toHaveCount(n * 6);
+  await page.locator("#closepat").click();
+});
+
+test("pattern builder: runs and sections from a layout; a section's ranges get the pattern", async ({ page, stack }) => {
+  const cid = stack.ctl[KEY].id;
+  const lay = await stack.api("POST", "/api/layouts", {
+    name: "E2E Where",
+    runs: [
+      { id: "r1", name: "Roof left", controllerId: cid, start: 0, count: 150, points: [[0, 0], [500, 0]] },
+      { id: "r2", name: "Roof right", controllerId: cid, start: 150, count: 150, points: [[500, 0], [1000, 0]] },
+      { id: "r3", name: "Other controller", controllerId: stack.ctl.mtrx.id, start: 0, count: 256, points: [[0, 100], [500, 100]] },
+    ],
+    sections: [{ id: "s1", name: "Windows", color: "#ffcc00", controllerId: cid, ranges: [[200, 230], [10, 30]] }],
+  });
+  try {
+    await openStudio(page, stack);
+    await page.evaluate(() => { L = [newLayer({ col: [[0, 0, 255]] })]; focus = 0; checked.clear(); renderAll(); changed(); });
+    await openBuilder(page);
+    const runs = where(page).locator('optgroup[label="Runs · E2E Where"] option');
+    await expect(runs).toHaveText(["Roof left · LEDs 0–149", "Roof right · LEDs 150–299"]);
+    await expect(where(page).locator('optgroup[label="Sections · E2E Where"] option')).toHaveText(["Windows · LEDs 200–229, 10–29"]);
+    await expect(where(page)).toHaveValue("all");
+    await page.evaluate(() => { colors = ["#ff0000", "#00ff00"]; cells = [0, 1, -1]; renderCells(); });
+    await where(page).selectOption(`s:${lay.id}:s1`);
+    await expect(result(page)).toHaveValue("add");
+    await expect(page.locator("#unitinfo")).toContainText("makes 4 layers");
+    // the preview strip shows the whole strip: the pattern lit inside the section, the build dimmed outside it
+    const px = await page.evaluate(() => {
+      const cv = $("#tile"), ctx = cv.getContext("2d"), k = cv.width / COUNT, y = Math.round(4 * devicePixelRatio);
+      const at = p => [...ctx.getImageData(Math.floor((p + .5) * k), y, 1, 1).data].slice(0, 3);
+      return { in0: at(10), in1: at(11), off: at(12), out: at(100) };
+    });
+    expect(px.in0).toEqual([255, 0, 0]);
+    expect(px.in1).toEqual([0, 255, 0]);
+    expect(px.off).toEqual([0, 0, 255]);                     // the pattern's gap shows the build below
+    expect(px.out[2]).toBeGreaterThan(0); expect(px.out[2]).toBeLessThan(255);   // outside: the build, dimmed
+    await result(page).selectOption("replace");
+    await page.locator("#puse").click();
+    await expect(page.locator("#patdlg")).toBeHidden();
+    await page.locator("#send").click();
+    await expect(page.locator("#sendstate")).toContainText("The lights are showing your build");
+    const segs = (await stack.emuState(KEY)).state.seg.filter(s => s.stop > s.start).map(s => ({ start: s.start, stop: s.stop, grp: s.grp, spc: s.spc }));
+    expect(segs).toEqual([
+      { start: 10, stop: 30, grp: 1, spc: 2 }, { start: 11, stop: 30, grp: 1, spc: 2 },
+      { start: 200, stop: 230, grp: 1, spc: 2 }, { start: 201, stop: 230, grp: 1, spc: 2 },
+    ]);
+    // a run: one range; too many layers for the controller is refused with a warning
+    await openBuilder(page);
+    await where(page).selectOption(`r:${lay.id}:r2`);
+    await expect(result(page)).toHaveValue("add");
+    const max = await page.evaluate(() => MAXSEG);
+    await page.evaluate(n => { colors = Array.from({ length: n }, (_, i) => "#" + (0x100000 + i * 4099).toString(16).slice(-6)); cells = colors.map((_, i) => i); renderCells(); }, max - 1);
+    await expect(page.locator("#pmsg")).toContainText(`This controller allows ${max} layers`);
+    await page.locator("#puse").click();
+    await expect(status(page)).toContainText(`this controller allows ${max}`);
+    await expect(page.locator("#patdlg")).toBeVisible();
+    await page.locator("#closepat").click();
+  } finally {
+    await page.goto("about:blank");      // the studio's shape view would reload the deleted layout (404)
+    await stack.api("DELETE", `/api/layouts/${lay.id}`);
+  }
+});

@@ -68,7 +68,7 @@
 
 <div class="studio-grid">
   <section class="card">
-    <h2 title="Each layer is one WLED segment: a set of LEDs with its own effect and colors">1 · Layers <span class="grow"></span><span id="lcount" class="muted" title="Layers used, out of the most this controller allows"></span></h2>
+    <h2 title="Each layer is one WLED segment: a set of LEDs with its own effect and colors"><span class="px-label">Layers</span><span class="grow"></span><span id="lcount" class="muted" title="Layers used, out of the most this controller allows"></span></h2>
     <div id="layers"></div>
     <div class="btns">
       <button id="openpat" class="primary" title="Draw a repeating color pattern (e.g. red-green-white) and turn it into layers"><span class="lg">Build a pattern…</span><span class="sh">Pattern…</span></button>
@@ -155,8 +155,8 @@
   <div class="patscroll">
   <div class="dlghead"><h2>Build a pattern</h2><span class="grow"></span><button id="closepat" class="mini" title="Close without changing your build (Esc)" autofocus>✕</button></div>
   <div class="dlgbody">
-    <div class="muted">Draw one repeat of your pattern: pick a color, then click or drag across the boxes. It repeats along the whole strip.</div>
-    <h3>Color sets <span class="muted">pick a group, then a set (it redraws the boxes with Quick fill below)</span></h3>
+    <div class="muted">Draw one repeat of your pattern: pick a color, then click or drag across the boxes. It repeats along the strip, or the part of it you pick under Where.</div>
+    <h3>Color sets <span class="muted">pick a group, then a set (it redraws the boxes using the Quick fill numbers below)</span></h3>
     <div class="twocol">
       <div class="colL" id="setgroups" title="Groups of color sets"></div>
       <div class="colR" id="setlist"></div>
@@ -171,7 +171,7 @@
     <div class="cells-wrap"><div class="cells" id="cells"></div></div>
     <canvas id="tile" title="How the pattern repeats along the strip"></canvas>
     <div class="qfill" title="Redraw the boxes: every color in order, this many LEDs each, with this many off between colors. The boxes update as you change the numbers">
-      <div class="qhead">Quick fill <button id="qfill" class="mini" title="Redraw the boxes with these numbers">Fill</button></div>
+      <div class="qhead">Quick fill</div>
       <div class="stepper"><span class="sl1">Each color</span>
         <button data-step="qw" data-d="-1" title="One LED fewer per color">−</button><input id="qw" type="number" min="1" max="32" value="1" title="LEDs per color"><button data-step="qw" data-d="1" title="One LED more per color">+</button><span class="sl2">LEDs</span></div>
       <div class="stepper"><span class="sl1">Then off</span>
@@ -180,8 +180,8 @@
 
     <h3>Look</h3>
     <div class="f" title="The effect every color in the pattern runs (you can change each layer afterwards)"><label>Effect</label><div class="inl"><button id="peffbtn" class="fxbtn" title="Choose the effect">Solid ▾</button><span id="pefftag" class="cnote"></span></div></div>
-    <div class="f" title="Where the pattern goes on the strip"><label>Where</label><select id="pover"><option value="all">The whole strip</option><option value="focus">Only the selected layer's LEDs</option></select></div>
-    <div class="f" title="Whether the pattern replaces your build or goes on top of it"><label>Result</label><select id="pmode"><option value="replace">Replace my build</option><option value="add">Add on top of my build</option></select></div>
+    <div class="f" title="Where the pattern goes: the whole strip, the selected layer's LEDs, or a run or section from a layout"><label for="pover">Where</label><select id="pover"><option value="all">The whole strip</option><option value="focus">The selected layer</option></select></div>
+    <div class="f" title="Whether the pattern replaces your build or goes on top of it (anything but the whole strip starts on Add on top)"><label for="pmode">Result</label><select id="pmode"><option value="replace">Replace my build</option><option value="add">Add on top of my build</option></select></div>
     </div></div>
     <div class="btns">
       <button id="puse" class="primary" title="Turn this pattern into layers in your build (nothing is sent to the lights yet)">Put pattern in my build</button>

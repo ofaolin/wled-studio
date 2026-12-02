@@ -63,7 +63,7 @@ function explain(s) {
 // layer's Edit button. Both share the same handlers (wireEditor).
 function renderEditor() {
   const s = L[focus];
-  $("#editor").innerHTML = s ? editorHtml(s, false) : `<h2>2 · Effect</h2><p class="muted">Pick a layer to choose its effect.</p>`;
+  $("#editor").innerHTML = s ? editorHtml(s, false) : `<h2><span class="px-label">Effect</span></h2><p class="muted">Pick a layer to choose its effect.</p>`;
   if ($("#laydlg").open) {
     if (!s) { $("#laydlg").close(); return; }
     $("#laytitle").textContent = `Edit ${label(s, focus)}`;
@@ -79,7 +79,7 @@ function editorHtml(s, full) {
   const F = x => full ? x : "";
   return `
     ${full ? `<p class="muted" style="margin:0 0 6px">Layer ${focus + 1} of ${L.length} (later layers paint on top)</p>`
-      : `<h2>2 · Effect <span class="muted" style="text-transform:none;letter-spacing:0">for ${esc(label(s, focus))}</span><span class="grow"></span>
+      : `<h2><span class="px-label">Effect</span> <span class="muted">for ${esc(label(s, focus))}</span><span class="grow"></span>
           <button class="mini" data-act="openfull" title="Name, LEDs, pattern, brightness, duplicate/split/delete…">✎ All settings…</button></h2>`}
     ${t.length > 1 ? `<div class="editall">Editing ${t.length} checked layers together. Only the setting you change is copied to all of them.</div>` : ""}
     ${F(`<div class="f" title="A name to tell layers apart (also shown in WLED's UI)"><label>Name</label><input type="text" data-k="n" value="${esc(s.n)}" placeholder="${esc(label(s, focus))}"></div>

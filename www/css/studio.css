@@ -124,7 +124,9 @@
   display: flex; align-items: center; gap: 8px; margin: 2px 0 10px; min-height: 28px;
   font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text);
 }
-.studio-page section.card > h2 .muted { font-weight: 400; }
+.studio-page section.card > h2 .muted { font-weight: 400; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-page section.card > h2 .px-label { flex: none; }
+#pover { min-width: 0; max-width: 100%; }
 #lcount { font-variant-numeric: tabular-nums; }
 
 /* library tabs */
@@ -253,7 +255,7 @@ dialog, .patscroll, .colL, .colR { overscroll-behavior: contain; }
 #patfavs .fav { width: 30px; height: 30px; border-radius: 6px; }
 #patfavs .fav i { left: -6px; right: auto; }
 .studio-page button.favsave { width: 30px; height: 30px; padding: 0; border-radius: 6px; font-size: 16px; color: #ffc040; }
-.rail-label { font-size: 9px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin-bottom: -4px; font-family: var(--font-pixel); font-size: 8px; }
+.rail-label { font-family: var(--font-pixel); font-size: var(--fs-pixel); line-height: 1; letter-spacing: 0; text-transform: uppercase; color: var(--dim); margin-bottom: -2px; -webkit-font-smoothing: none; }
 .studio-page button.railbtn { width: 44px; height: auto; padding: 5px 0; font-size: 10px; line-height: 1.15; border-radius: 6px; white-space: normal; }
 
 /* pattern designer */
