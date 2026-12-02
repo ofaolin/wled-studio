@@ -107,7 +107,15 @@ A layout is a drawing of real lights. It can span several controllers.
 {
   id, name, updatedAt,
   canvas: { w: 1600, h: 900 },                  // logical units
-  background: null | { src: "data:image/jpeg;base64,...", x, y, w, h, opacity, locked },  // locked: true = not movable in the editor
+  background: null | {                         // a photo to trace over (the house, a tree…)
+    src: "data:image/jpeg;base64,...",          // the original photo (≤ 2000 px)
+    x, y, w, h,                                 // where it sits in layout units
+    opacity, locked,                            // locked: true = not movable in the editor
+    style: "photo" | "wireframe",               // what is drawn: the photo, or `wire` (default "photo" for old layouts)
+    wire: null | "data:image/png;base64,...",   // line drawing made from `src` (transparent PNG, ≤ 1600 px)
+    detail: 0.5,                                // 0..1, how many lines the wireframe keeps
+    lineColor: "accent" | "white" | "warm"      // the wireframe's line color
+  },
   runs: [{                                      // one physical string of bulbs
     id, name,
     controllerId: "c_k3j9",
@@ -134,7 +142,11 @@ LED positions: shape "path" spaces `count` bulbs evenly by arc length along
 WLED segments ("Apply to controller"): each range becomes one segment.
 Open paths put the first and last bulb on the ends (count 1 → middle); closed
 paths start at the first vertex. `bulbs` are in path order, so `reverse`
-applies to them too. Pure helpers: `www/js/layout/model.js`; reusable renderer
+applies to them too. The background is drawn as the wireframe when `style` is
+"wireframe" and `wire` is set, otherwise as the photo (`opacity` applies to
+both); the editor makes `wire` in the browser (`www/js/layout/vision-client.js`)
+on import and when detail / line color change, and its **Trace roofline** tool
+(T) turns roof edges found on `src` into path runs. Pure helpers: `www/js/layout/model.js`; reusable renderer
 for other pages: `www/js/layout/view.js` (`new LayoutView(el)`, `setLayout`,
 `setFrame(controllerId, rgb, ledCount)`, `setMode("live"|"preview"|"off")`, `fit`,
 `destroy`); frame sources: `www/js/layout/sources.js` (`LiveSource`, `PreviewSource`).

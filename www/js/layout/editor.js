@@ -13,6 +13,15 @@ const LS_DRAFT = id => `wled-studio.layout.draft.${id}`;
 const LS_LAST = "wled-studio.layout.last";
 const SPACING = 12;
 
+// vision core (photo → wireframe, roofline tracing): loaded on first use
+const VISION_CLIENT = "./vision-client.js", VISION = "./vision.js";
+let visionP = null;
+const vision = () => (visionP ||= Promise.all([import(VISION_CLIENT), import(VISION)])
+  .then(([c, v]) => ({ loadImageData: c.loadImageData, runVision: c.runVision, wireframeDataUrl: c.wireframeDataUrl, chainSegments: v.chainSegments }))
+  .catch(e => { visionP = null; throw e; }));
+// a newer request replaced this one: not an error worth showing
+const superseded = e => /abort|supersed|cancel/i.test(`${e?.name} ${e?.message}`);
+
 // ------------------------------------------------------------ state
 const S = {
   list: [],               // [{id, name, updatedAt}]
@@ -31,10 +40,13 @@ const S = {
   hover: null,            // world pos of the pointer
   hoverRun: -1,
   ident: null,            // { cid, led, snapshot }
-  prefs: { grid: false, gridSize: 20, snap: true, labels: false, tab: "runs", polySides: 6, matrix: [16, 16] },
+  prefs: { grid: false, gridSize: 20, snap: true, labels: false, tab: "runs", polySides: 6, matrix: [16, 16], traceBy: "spacing", traceSpacing: SPACING, traceTotal: 0 },
   sources: new Map(),     // controllerId → LiveSource | PreviewSource
   srcStatus: new Map(),
   fx: null,               // preview override
+  trace: null,            // roofline tracer: { phase: "box"|"busy"|"pick"|"empty", box, segs, … }
+  wireWant: null,         // wireframe settings waiting for the new line drawing { detail, lineColor }
+  wireBusy: false,
 };
 try { Object.assign(S.prefs, JSON.parse(localStorage.getItem(LS_PREFS) || "{}")); } catch {}
 const savePrefs = () => { try { localStorage.setItem(LS_PREFS, JSON.stringify(S.prefs)); } catch {} };
@@ -116,6 +128,8 @@ async function loadLists() {
 }
 
 async function openLayout(id) {
+  if (S.tool === "trace") setTool("select");
+  wireTok++; S.wireWant = null; S.wireBusy = false;
   await endIdentify();
   stopSources();
   let l;
@@ -210,7 +224,8 @@ function afterChange() {
   if (S.runId && !S.layout.runs.some(r => r.id === S.runId)) { S.runId = null; S.vertex = -1; }
   S.sel = new Set([...S.sel].filter(i => i < geom().n));
   rebuildDesignColors();
-  renderPanel(); renderUndo(); renderLayoutSelect(); renderEmpty();
+  renderPanel(); renderUndo(); renderLayoutSelect(); renderEmpty(); syncTools();
+  if (S.tool === "trace" && !S.layout.background) setTool("select");
   if (S.mode !== "design") syncSources();
 }
 function undo() { if (!S.hist?.canUndo) return; cancelGesture(); S.layout = S.hist.undo(); afterChange(); scheduleSave(); }
@@ -325,6 +340,7 @@ const TOOLS = [
   { id: "polygon", key: "g", name: "Polygon", hint: "Drag to size a regular polygon. Sides are set in the Runs panel afterwards." },
   { id: "matrix", key: "m", name: "Matrix / panel", hint: "Drag a box for an LED matrix (16×16 by default)." },
   { id: "bulbs", key: "b", name: "Place bulbs", hint: "Click to place bulbs one by one (in LED order). Adds to the selected placed-bulb run." },
+  { id: "trace", key: "t", name: "Trace roofline", hint: "" },
   "|",
   { id: "skip", key: "x", name: "Hide bulbs", hint: "Click bulbs to hide/show them (e.g. LEDs hidden in a gutter). Drag to paint." },
   { id: "lasso", key: "s", name: "Select bulbs for sections", hint: "Drag a lasso around bulbs. <kbd>Shift</kbd> adds, <kbd>Alt</kbd> removes, click toggles one." },
@@ -339,9 +355,21 @@ function renderTools() {
     b.onclick = () => setTool(t.id);
     box.append(b);
   }
+  syncTools();
+}
+/** Tools that need something (Trace roofline needs a photo). */
+function syncTools() {
+  const b = document.querySelector('#tools [data-tool="trace"]');
+  if (!b) return;
+  const ok = !!S.layout?.background;
+  b.setAttribute("aria-disabled", String(!ok));
+  b.dataset.tip = ok ? "Trace roofline  T" : "Trace roofline — import a photo first";
+  b.setAttribute("aria-label", ok ? "Trace roofline (T)" : "Trace roofline (T) — import a photo first");
 }
 function setTool(id) {
   if (S.tool === id) return;
+  if (id === "trace" && !canTrace()) return;
+  if (S.tool === "trace") endTrace();
   if (S.tool === "identify" && id !== "identify") endIdentify();
   if (S.draft && id !== "path") finishPath();
   cancelGesture();
@@ -349,6 +377,7 @@ function setTool(id) {
   $("#main").dataset.tool = id;
   for (const b of document.querySelectorAll("#tools [data-tool]")) b.setAttribute("aria-pressed", String(b.dataset.tool === id));
   if (id === "lasso" && !isPhone()) setTab("sections");
+  if (id === "trace") beginTrace();
   rebuildDesignColors();
   renderHint(); view.invalidate();
 }
@@ -378,6 +407,7 @@ function onDown(e) {
   const T = S.tool;
   if (T === "hand" || (S.mode !== "design" && T === "select" && !S.runId)) { view.startPan(e); return; }
   if (T === "select") return downSelect(e, p);
+  if (T === "trace") return downTrace(e, p);
   if (T === "path") return downPath(e, p);
   if (T === "line") { S.drag = { kind: "line", a: snap(p, e), b: snap(p, e), sx: e.clientX, sy: e.clientY }; return; }
   if (["rect", "arch", "circle", "polygon", "matrix"].includes(T)) { const a = snap(p, e); S.drag = { kind: "box", tool: T, a, b: a, sx: e.clientX, sy: e.clientY }; return; }
@@ -510,6 +540,7 @@ function onMove(e) {
   const d = S.drag;
   if (!d) {
     if (S.tool === "path" && S.draft) view.invalidate();
+    else if (S.tool === "trace") hoverTrace(e);
     else if (S.tool === "select" && e.pointerType === "mouse") {
       const ri = M.hitRun(S.layout, geom(), p[0], p[1], tol(8));
       if (ri !== S.hoverRun) { S.hoverRun = ri; view.invalidate(); }
@@ -572,6 +603,7 @@ function onMove(e) {
       d.b = b; view.invalidate(); break;
     }
     case "lasso": d.pts.push(p); view.invalidate(); break;
+    case "tbox": d.b = p; view.invalidate(); break;
     case "skip": {
       const hit = hitAnyBulb(p, tol(isTouch(e) ? 16 : 10));
       if (hit && !d.touched.has(hit.run.id + ":" + hit.k)) { d.touched.add(hit.run.id + ":" + hit.k); applySkip(hit, d.hide); }
@@ -602,6 +634,7 @@ function onUp(e) {
     }
     case "box": finishBox(d); break;
     case "lasso": finishLasso(d, e); break;
+    case "tbox": finishTraceBox(d, e); break;
   }
   view.invalidate();
 }
@@ -788,6 +821,7 @@ function drawOverlay(ctx, v) {
     ctx.strokeStyle = "#f0b44c"; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0); ctx.setLineDash([]);
     ctx.fillStyle = "#f0b44c"; ctx.fillRect(x1 - 6, y1 - 6, 12, 12);
   }
+  if (S.tool === "trace") drawTrace(ctx, v);
 }
 let lastKeyEvent = null;
 function strokeRun(ctx, v, r, color, w) {
@@ -831,6 +865,368 @@ function tooltip(ctx, x, y, text) {
   ctx.fillStyle = "#e8ebf1"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillText(text, bx + 6, by + 10.5);
 }
 
+// ------------------------------------------------------------ roofline tracer
+// Trace roofline (T): box the roof on the photo → the vision core finds its
+// edges → tap the ones that carry lights → they become path runs, numbered
+// left to right, one after the other on one controller.
+const TRACE_JOIN = 12;          // processing px: edge ends closer than this join into one run
+let traceImg = null;            // { src, img, pw, ph } the photo's pixels at processing size
+
+function canTrace() {
+  if (!S.layout) return false;
+  if (S.layout.background) return true;
+  toast("Import a photo of your house first — Trace roofline finds the roof edges on it.", { action: { label: "Import photo", onClick: () => $("#photoInput").click() } });
+  return false;
+}
+function beginTrace() {
+  if (S.mode !== "design") setMode("design");
+  if (S.draft) finishPath();
+  S.trace = { phase: "box", box: null, segs: [], detail: 0.5, token: 0, cid: null, start: null, total: null, hover: -1, plan: null, V: null };
+  if (S.runId) select(null);
+  renderTraceBar(); fitTraceView();
+}
+function endTrace() {
+  const T = S.trace;
+  if (!T) return;
+  T.token++;
+  S.trace = null;
+  const bar = $("#traceBar"), hadFocus = bar.contains(document.activeElement);
+  bar.hidden = true; bar.innerHTML = "";
+  hideBusy();
+  view.canvas.style.cursor = "";
+  if (hadFocus) view.canvas.focus({ preventScroll: true });
+  view.invalidate();
+}
+function traceCtrl() {
+  const T = S.trace;
+  if (T?.cid != null) return T.cid;
+  const last = S.prefs.lastCtrl && ctrl(S.prefs.lastCtrl) ? S.prefs.lastCtrl : null;
+  return last || S.layout.runs[S.layout.runs.length - 1]?.controllerId || S.controllers[0]?.id || "";
+}
+
+// pointer ---------------------------------------------------------------
+function downTrace(e, p) {
+  const T = S.trace;
+  if (!T) return;
+  if (T.phase === "busy") { view.startPan(e); return; }
+  if (T.phase === "pick") { const i = hitSeg(e); if (i >= 0) { toggleSeg(i); return; } }
+  S.drag = { kind: "tbox", a: p, b: p, sx: e.clientX, sy: e.clientY };
+}
+function finishTraceBox(d, e) {
+  const T = S.trace;
+  view.invalidate();
+  if (!T || Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 12) return;   // a tap: nothing to box
+  const x0 = Math.min(d.a[0], d.b[0]), y0 = Math.min(d.a[1], d.b[1]);
+  T.box = { x: x0, y: y0, w: Math.abs(d.b[0] - d.a[0]), h: Math.abs(d.b[1] - d.a[1]) };
+  runTrace();
+}
+function hoverTrace(e) {
+  const T = S.trace;
+  if (!T || T.phase !== "pick" || e.pointerType !== "mouse") return;
+  const i = hitSeg(e);
+  if (i !== T.hover) { T.hover = i; view.invalidate(); }
+  view.canvas.style.cursor = i >= 0 ? "pointer" : "";
+}
+const segScreen = p => view.toScreen(...M.imageToLayout(S.layout.background, S.trace.pw, S.trace.ph, p));
+function distToSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+/** Candidate edge under the pointer (generous on touch), -1 if none. */
+function hitSeg(e) {
+  const T = S.trace;
+  if (!T?.segs.length || !S.layout.background) return -1;
+  const r = view.canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  let best = -1, bd = isTouch(e) ? 24 : 12;
+  T.segs.forEach((s, i) => {
+    const [ax, ay] = segScreen(s.a), [bx, by] = segScreen(s.b);
+    const d = distToSeg(mx, my, ax, ay, bx, by) - (s.selected ? 0.5 : 0);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+function toggleSeg(i) {
+  const s = S.trace.segs[i];
+  s.selected = !s.selected;
+  S.trace.plan = null;
+  updateTraceBar(); view.invalidate();
+}
+function selectAllSegs(on) {
+  for (const s of S.trace.segs) s.selected = on;
+  S.trace.plan = null;
+  updateTraceBar(); view.invalidate();
+}
+
+// detection -----------------------------------------------------------
+async function traceImage(V, src) {
+  if (traceImg?.src === src) return traceImg;
+  const { img } = await V.loadImageData(src, 1200);
+  return (traceImg = { src, img, pw: img.width, ph: img.height });
+}
+async function runTrace() {
+  const T = S.trace, bg = S.layout?.background;
+  if (!T || !bg) return;
+  const tok = ++T.token;
+  const live = () => S.trace === T && T.token === tok;
+  T.phase = "busy"; T.error = null; T.hover = -1;
+  renderTraceBar(); showBusy("Finding the roofline…"); view.invalidate();
+  try {
+    const V = (T.V = await vision());
+    const im = await traceImage(V, bg.src);
+    if (!live()) return;
+    T.pw = im.pw; T.ph = im.ph;
+    let box = null;
+    if (T.box) {
+      const [ax, ay] = M.layoutToImage(bg, im.pw, im.ph, [T.box.x, T.box.y]);
+      const [bx, by] = M.layoutToImage(bg, im.pw, im.ph, [T.box.x + T.box.w, T.box.y + T.box.h]);
+      const x0 = M.clamp(Math.min(ax, bx), 0, im.pw), y0 = M.clamp(Math.min(ay, by), 0, im.ph);
+      const x1 = M.clamp(Math.max(ax, bx), 0, im.pw), y1 = M.clamp(Math.max(ay, by), 0, im.ph);
+      if (x1 - x0 < 8 || y1 - y0 < 8) throw Object.assign(new Error("That box is outside the photo."), { user: true });
+      box = { x: Math.round(x0), y: Math.round(y0), w: Math.round(x1 - x0), h: Math.round(y1 - y0) };
+    }
+    const res = await V.runVision("traceRoofline", im.img, { box, detail: T.detail });
+    if (!live()) return;
+    T.segs = (res?.segments || []).filter(s => s && Array.isArray(s.a) && Array.isArray(s.b)).map(s => ({ ...s, selected: s.selected !== false }));
+    T.phase = T.segs.length ? "pick" : "empty";
+  } catch (e) {
+    if (!live() || superseded(e)) return;
+    console.warn("trace roofline", e);
+    T.segs = []; T.phase = "empty"; T.error = e.user ? e.message : "Couldn't analyse the photo.";
+  }
+  T.plan = null;
+  hideBusy();
+  renderTraceBar(); fitTraceView(); view.invalidate();
+  if (T.phase === "pick" && !matchMedia("(pointer: coarse)").matches) $("#traceBar [data-trace=add]")?.focus({ preventScroll: true });
+}
+function setTraceDetail(v) {
+  const T = S.trace;
+  T.detail = Math.round(M.clamp(v, 0.1, 1) * 10) / 10;
+  runTrace();
+}
+
+// plan: chains → runs -------------------------------------------------
+function tracePlan() {
+  const T = S.trace;
+  if (T.plan) return T.plan;
+  const bg = S.layout.background, cid = traceCtrl();
+  const sel = T.segs.filter(s => s.selected);
+  let chains = sel.length && T.V ? T.V.chainSegments(sel, { joinDist: TRACE_JOIN }) : [];
+  chains = chains.map(c => c.map(p => M.imageToLayout(bg, T.pw, T.ph, p)).map(q => [round1(q[0]), round1(q[1])]))
+    .filter(c => c.length >= 2 && M.pathLength(c) > 2)
+    .sort((p, q) => Math.min(...p.map(v => v[0])) - Math.min(...q.map(v => v[0])));   // numbered left to right
+  // a loop comes back to its first point: a closed run instead
+  const closed = chains.map(c => c.length > 3 && Math.hypot(c[0][0] - c[c.length - 1][0], c[0][1] - c[c.length - 1][1]) < 1);
+  chains = chains.map((c, i) => (closed[i] ? c.slice(0, -1) : c));
+  const lens = chains.map((c, i) => M.pathLength(c, closed[i])), len = lens.reduce((a, b) => a + b, 0);
+  const spacing = Math.max(1, +S.prefs.traceSpacing || SPACING);
+  const bySpacing = chains.map((c, i) => M.suggestCount(c, closed[i], spacing));
+  const auto = bySpacing.reduce((a, b) => a + b, 0);
+  const counts = S.prefs.traceBy === "total" && T.total > 0 ? M.distributeLeds(lens, Math.min(T.total, M.MAX_LEDS_PER_RUN), 2) : bySpacing;
+  const total = counts.reduce((a, b) => a + b, 0);
+  const start = T.start ?? M.nextFreeIndex(S.layout, cid);
+  const dots = chains.map((c, i) => M.samplePath(c, closed[i], counts[i]));
+  const gap = total > chains.length ? len / Math.max(1, total - chains.length) : spacing;
+  return (T.plan = { chains, closed, counts, total, auto, start, cid, dots, gap, selected: sel.length });
+}
+function addTraceRuns() {
+  const T = S.trace;
+  if (!T || T.phase !== "pick") return;
+  const P = tracePlan();
+  if (!P.chains.length) { toast("Select at least one edge first — tap it on the drawing", { kind: "warn" }); return; }
+  const used = new Set(S.layout.runs.map(r => r.name));
+  let n = 1;
+  const nextName = () => { while (used.has(`Roofline ${n}`)) n++; used.add(`Roofline ${n}`); return `Roofline ${n}`; };
+  const bulbSize = Math.round(M.clamp(P.gap * 0.8, 3, 16));
+  let layout = S.layout, first = null, next = P.start;
+  P.chains.forEach((points, i) => {
+    const res = M.addRun(layout, { name: nextName(), controllerId: P.cid, start: next, count: P.counts[i], points, closed: P.closed[i], bulbSize });
+    layout = res.layout; first ||= res.run; next += P.counts[i];
+  });
+  if (P.cid) { S.prefs.lastCtrl = P.cid; savePrefs(); }
+  setTool("select");
+  commit(layout);
+  select(first.id);
+  const k = P.chains.length;
+  toast(`Added ${k} roofline run${k > 1 ? "s" : ""} · ${P.total} LEDs (${P.start}–${next - 1})${P.cid ? ` on ${ctrlName(P.cid)}` : ""}`, { kind: "success", action: { label: "Undo", onClick: undo } });
+}
+
+// floating bar ----------------------------------------------------------
+function renderTraceBar() {
+  const bar = $("#traceBar"), T = S.trace;
+  if (!T || T.phase === "busy") {
+    if (bar.contains(document.activeElement)) view.canvas.focus({ preventScroll: true });
+    bar.hidden = true; bar.innerHTML = ""; return;
+  }
+  bar.hidden = false; bar.innerHTML = ""; bar.dataset.phase = T.phase;
+  const btn = (label, fn, cls = "btn-subtle", attrs = {}) => { const b = h("button", { class: `btn btn-sm ${cls}`, type: "button", ...attrs }, label); b.onclick = fn; return b; };
+  const cancel = btn("Cancel", () => setTool("select"), "btn-ghost", { "data-trace": "cancel" });
+  if (T.phase !== "pick") {
+    const empty = T.phase === "empty";
+    bar.append(h("div", { class: "lp-trace-msg", role: empty ? "alert" : null, html: empty
+      ? `${icon("warning")}<span>${esc(T.error || "No roof edges found here.")} Try a tighter box around the roof, or more detail.</span>`
+      : `${icon("trace")}<span>Drag a box around the roof, or</span>` }));
+    const acts = h("div", { class: "lp-trace-acts" });
+    acts.append(btn(empty && !T.box ? "Try again" : "Use the whole photo", () => { T.box = null; runTrace(); }, empty ? "btn-subtle" : "btn-primary", { "data-trace": "whole" }));
+    if (empty && T.detail < 1) acts.append(btn("More detail", () => setTraceDetail(T.detail + 0.2), "btn-subtle", { "data-trace": "more" }));
+    acts.append(cancel);
+    bar.append(acts);
+    return;
+  }
+  // pick: which edges, how many LEDs, where they start
+  const head = h("div", { class: "lp-trace-head" });
+  head.append(h("span", { class: "lp-trace-count", id: "traceCount", "aria-live": "polite" }));
+  const all = btn("All", () => selectAllSegs(true), "btn-ghost btn-xs", { "data-trace": "all" });
+  const none = btn("None", () => selectAllSegs(false), "btn-ghost btn-xs", { "data-trace": "none" });
+  const minus = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": "Less detail (search again)", "data-tip": "Less detail", "data-trace": "less", html: icon("minus") });
+  const plus = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": "More detail (search again)", "data-tip": "More detail", "data-trace": "more", html: icon("plus") });
+  minus.disabled = T.detail <= 0.1; plus.disabled = T.detail >= 1;
+  minus.onclick = () => setTraceDetail(T.detail - 0.1); plus.onclick = () => setTraceDetail(T.detail + 0.1);
+  head.append(h("span", { class: "lp-trace-sel" }, all, none),
+    h("span", { class: "lp-trace-detail", role: "group", "aria-label": "Detail" }, h("span", {}, "Detail"), minus, h("output", { class: "tnum", id: "traceDetail" }, String(Math.round(T.detail * 10))), plus));
+  bar.append(head);
+
+  const opts = h("div", { class: "lp-trace-opts" });
+  const lab = (text, el) => { const id = el.id || (el.id = "t" + Math.random().toString(36).slice(2, 8)); return h("div", { class: "lp-trace-f" }, h("label", { for: id }, text), el); };
+  const cs = ctrlSelect(traceCtrl(), v => { T.cid = v; T.start = null; T.plan = null; updateTraceBar(); }, { allowNone: !S.controllers.length });
+  cs.classList.add("select-sm"); cs.dataset.trace = "ctrl";
+  opts.append(lab("Controller", cs));
+  const by = h("div", { class: "segmented lp-trace-by", role: "radiogroup", "aria-label": "LEDs by" });
+  const amount = h("input", { class: "input input-sm tnum", type: "number", min: "1", inputmode: "numeric", "data-trace": "amount" });
+  const amountF = lab("", amount);
+  const setBy = v => {
+    S.prefs.traceBy = v; savePrefs(); T.plan = null;
+    for (const b of by.children) b.setAttribute("aria-checked", String(b.dataset.v === v));
+    updateTraceBar(true);
+  };
+  for (const [v, label] of [["spacing", "Spacing"], ["total", "Total LEDs"]]) {
+    const b = h("button", { type: "button", role: "radio", "data-v": v, "aria-checked": String(S.prefs.traceBy === v) }, label);
+    b.onclick = () => setBy(v);
+    by.append(b);
+  }
+  by.addEventListener("keydown", e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); const v = S.prefs.traceBy === "total" ? "spacing" : "total"; setBy(v); by.querySelector(`[data-v=${v}]`).focus(); } });
+  amount.addEventListener("input", () => {
+    const v = +amount.value;
+    if (!(v > 0)) return;
+    if (S.prefs.traceBy === "total") T.total = Math.round(v); else { S.prefs.traceSpacing = v; savePrefs(); }
+    T.plan = null; updateTraceBar();
+  });
+  const start = h("input", { class: "input input-sm tnum", type: "number", min: "0", max: "65535", inputmode: "numeric", "data-trace": "start" });
+  start.addEventListener("input", () => { if (start.value !== "" && +start.value >= 0) { T.start = Math.round(+start.value); T.plan = null; updateTraceBar(); } });
+  opts.append(h("div", { class: "lp-trace-f" }, h("span", { class: "lp-trace-l" }, "LEDs"), by), amountF, lab("First LED", start));
+  for (const i of [amount, start]) i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addTraceRuns(); } });
+  bar.append(opts);
+
+  // options fold away (phones: folded by default, so the drawing stays visible)
+  const open = S.prefs.traceOpts ?? !isPhone();
+  opts.hidden = !open; opts.id = "traceOpts";
+  const more = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": "LED options", "aria-controls": "traceOpts", "aria-expanded": String(open), "data-tip": "LED options", "data-trace": "opts", html: icon("settings") });
+  more.onclick = () => { opts.hidden = !opts.hidden; more.setAttribute("aria-expanded", String(!opts.hidden)); S.prefs.traceOpts = !opts.hidden; savePrefs(); fitTraceView(); };
+  const add = btn("Add as runs", addTraceRuns, "btn-primary", { "data-trace": "add" });
+  bar.append(h("div", { class: "lp-trace-foot" }, h("span", { class: "lp-trace-sum", id: "traceSum" }), more, cancel, add));
+  updateTraceBar(true);
+}
+/** Keep the photo in view above the trace bar (it covers the bottom of the drawing). */
+function fitTraceView() {
+  const bg = S.layout?.background, bar = $("#traceBar");
+  if (!bg || !S.trace || bar.hidden) return;
+  const st = view.canvas.getBoundingClientRect(), top = st.top, bottom = Math.min(st.bottom, bar.getBoundingClientRect().top - 8);
+  const pad = 16, availW = st.width - pad * 2, availH = bottom - top - pad * 2;
+  if (availH < 80) return;
+  const [x0, y0] = view.toScreen(bg.x, bg.y), [x1, y1] = view.toScreen(bg.x + bg.w, bg.y + bg.h);
+  if (x0 >= -1 && x1 <= st.width + 1 && y0 >= -1 && y1 <= bottom - top + 1) return;   // already all visible
+  const scale = Math.min(availW / bg.w, availH / bg.h);
+  view.setView({ scale, tx: pad + (availW - bg.w * scale) / 2 - bg.x * scale, ty: pad + (availH - bg.h * scale) / 2 - bg.y * scale });
+  updateZoom();
+}
+/** Refresh the bar's numbers without rebuilding it (keeps typing in its fields). */
+function updateTraceBar(fields = false) {
+  const T = S.trace, bar = $("#traceBar");
+  if (!T || T.phase !== "pick" || bar.hidden) return;
+  const P = tracePlan();
+  bar.querySelector("#traceCount").innerHTML = `<b>${P.selected}</b> of ${T.segs.length} edge${T.segs.length === 1 ? "" : "s"}<span class="lp-hide-sm"> selected</span>`;
+  bar.querySelector("#traceSum").innerHTML = P.chains.length
+    ? `<b>${P.total}</b> LEDs · <b>${P.chains.length}</b> run${P.chains.length > 1 ? "s" : ""}<span class="lp-hide-sm"> · ${P.start}–${P.start + P.total - 1}</span>`
+    : `${isPhone() ? "Tap" : "Click"} the edges with lights`;
+  bar.querySelector("[data-trace=add]").disabled = !P.chains.length;
+  const amount = bar.querySelector("[data-trace=amount]"), start = bar.querySelector("[data-trace=start]");
+  const lbl = amount.closest(".lp-trace-f").querySelector("label");
+  const total = S.prefs.traceBy === "total";
+  lbl.textContent = total ? "Total" : "Every";
+  amount.title = total ? "LEDs shared by the runs, by length" : "Distance between LEDs, in drawing units";
+  amount.setAttribute("aria-label", total ? "Total LED count" : "LED spacing (drawing units)");
+  if (fields || document.activeElement !== amount) amount.value = String(total ? (T.total || P.auto) : (+S.prefs.traceSpacing || SPACING));
+  if (fields || document.activeElement !== start) start.value = String(P.start);
+}
+
+// drawing ---------------------------------------------------------------
+function drawTrace(ctx, v) {
+  const T = S.trace, bg = S.layout.background;
+  if (!T || !bg) return;
+  const accent = "#6aa8ff", sc = v.scale;
+  const d = S.drag?.kind === "tbox" ? S.drag : null;
+  const box = d ? { x: Math.min(d.a[0], d.b[0]), y: Math.min(d.a[1], d.b[1]), w: Math.abs(d.b[0] - d.a[0]), h: Math.abs(d.b[1] - d.a[1]) } : T.box;
+  const [px0, py0] = v.toScreen(bg.x, bg.y), pw = bg.w * sc, ph = bg.h * sc;
+  ctx.save();
+  // veil the photo: lightly while picking (the candidates pop), more outside the box
+  ctx.fillStyle = "#0a0c10";
+  if (T.phase === "pick" || T.phase === "busy") { ctx.globalAlpha = 0.42; ctx.fillRect(px0, py0, pw, ph); }
+  if (box) {
+    const [x, y] = v.toScreen(box.x, box.y);
+    ctx.globalAlpha = 0.38;
+    ctx.beginPath(); ctx.rect(px0, py0, pw, ph); ctx.rect(x, y, box.w * sc, box.h * sc); ctx.fill("evenodd");
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#ffffffd9"; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+    ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(box.w * sc), Math.round(box.h * sc));
+    ctx.setLineDash([]);
+    ctx.fillStyle = accent;
+    for (const [cx, cy] of [[x, y], [x + box.w * sc, y], [x, y + box.h * sc], [x + box.w * sc, y + box.h * sc]]) ctx.fillRect(cx - 3, cy - 3, 6, 6);
+    if (d) tooltip(ctx, x + box.w * sc / 2, y + box.h * sc + 24, "Release to find the roofline");
+  }
+  ctx.globalAlpha = 1;
+  if (T.phase === "pick" && T.segs.length) {
+    const P = tracePlan();
+    const line = s => { const [ax, ay] = segScreen(s.a), [bx, by] = segScreen(s.b); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); };
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    // not selected: dim, dashed
+    ctx.beginPath(); for (const s of T.segs) if (!s.selected) line(s);
+    ctx.strokeStyle = "#0a0c10b3"; ctx.lineWidth = 4; ctx.stroke();
+    ctx.setLineDash([6, 5]); ctx.strokeStyle = "#aab3c4b3"; ctx.lineWidth = 1.6; ctx.stroke(); ctx.setLineDash([]);
+    // selected: accent with a glow and a bright core
+    ctx.beginPath(); for (const s of T.segs) if (s.selected) line(s);
+    ctx.shadowColor = accent; ctx.shadowBlur = 14; ctx.strokeStyle = accent; ctx.lineWidth = 4; ctx.stroke();
+    ctx.shadowBlur = 0; ctx.strokeStyle = "#e3eeff"; ctx.lineWidth = 1.4; ctx.stroke();
+    // where the LEDs will go
+    ctx.fillStyle = "#ffe0a3";
+    ctx.beginPath();
+    for (const pts of P.dots) for (let k = 0; k < pts.length; k += 2) {
+      const [x, y] = v.toScreen(pts[k], pts[k + 1]);
+      ctx.moveTo(x + 2, y); ctx.arc(x, y, 2, 0, 6.2832);
+    }
+    ctx.fill();
+    // handles on the selected edges' ends
+    for (const s of T.segs) if (s.selected) { handle(ctx, ...segScreen(s.a), false, 3.5); handle(ctx, ...segScreen(s.b), false, 3.5); }
+    // first LED of each run: its number
+    P.chains.forEach((c, i) => {
+      const [x, y] = v.toScreen(...c[0]);
+      const first = P.start + P.counts.slice(0, i).reduce((a, b) => a + b, 0);
+      tooltip(ctx, x, y - 12, `${i + 1} · LED ${first}`);
+    });
+    const hs = T.segs[T.hover];
+    if (hs) {
+      ctx.beginPath(); line(hs);
+      ctx.strokeStyle = hs.selected ? "#ffffff" : "#cfe2ff"; ctx.lineWidth = hs.selected ? 2 : 2.5; ctx.stroke();
+      const [ax, ay] = segScreen(hs.a), [bx, by] = segScreen(hs.b);
+      tooltip(ctx, (ax + bx) / 2, Math.min(ay, by) - 14, `${isPhone() ? "Tap" : "Click"} to ${hs.selected ? "leave out" : "add"}`);
+    }
+  }
+  ctx.restore();
+}
+
+// busy overlay (on the drawing; never blocks input) ---------------------------
+function showBusy(text) { const b = $("#busy"); b.querySelector("[data-text]").textContent = text; b.hidden = false; }
+function hideBusy() { $("#busy").hidden = true; }
+
 // ------------------------------------------------------------ panel
 function setTab(tab) {
   S.prefs.tab = tab; savePrefs();
@@ -842,7 +1238,7 @@ function setTab(tab) {
   rebuildDesignColors(); view?.invalidate();
   renderPanel();
 }
-function renderAll() { renderLayoutSelect(); renderPanel(); renderUndo(); renderEmpty(); renderHint(); renderModebar(); }
+function renderAll() { renderLayoutSelect(); renderPanel(); renderUndo(); renderEmpty(); renderHint(); renderModebar(); syncTools(); }
 // The panel is rebuilt on every change (including each keystroke in a field),
 // so keep the field being typed in focused, with its cursor where it was.
 // Otherwise the rest of the typing goes to the page and triggers tool
@@ -850,7 +1246,9 @@ function renderAll() { renderLayoutSelect(); renderPanel(); renderUndo(); render
 function renderPanel() {
   const a = document.activeElement, fkey = a?.dataset?.fkey, panel = a?.closest?.(".lp-panel");
   let sel = null; try { sel = fkey && panel ? [a.selectionStart, a.selectionEnd, a.selectionDirection] : null; } catch {}
+  const rkey = panel && !fkey ? a.dataset?.rkey : null;   // buttons: focus their fresh copy
   renderPanelNow();
+  if (rkey) document.querySelector(`#panel [data-rkey="${CSS.escape(rkey)}"]`)?.focus({ preventScroll: true });
   if (!fkey || !panel) return;
   // put the very element back in place of its fresh copy: it keeps its
   // value, cursor and selection (number fields can't have them set by script)
@@ -1194,27 +1592,7 @@ function renderLayoutPane() {
     for (const x of warns.slice(0, 6)) w.append(h("div", { html: `${icon("warning")}<span>${esc(x.msg)}</span>` }));
     box.append(w);
   }
-  // background photo
-  box.append(h("div", { class: "lp-divider" }), h("span", { class: "px-label" }, "Photo to trace"));
-  const bg = L.background;
-  const acts = h("div", { class: "lp-actions" });
-  const imp = h("button", { class: "btn btn-sm btn-subtle", type: "button", html: `${icon("image")} ${bg ? "Replace photo" : "Import photo"}` });
-  imp.onclick = () => $("#photoInput").click();
-  acts.append(imp);
-  if (bg) {
-    const rm = h("button", { class: "btn btn-sm btn-ghost", type: "button" }, "Remove");
-    rm.onclick = () => commit({ ...S.layout, background: null });
-    acts.append(rm);
-  }
-  box.append(acts);
-  if (bg) {
-    const op = h("input", { type: "range", class: "slider", min: "0", max: "100", value: String(Math.round(bg.opacity * 100)), "aria-label": "Photo opacity" });
-    op.style.setProperty("--fill", bg.opacity * 100 + "%");
-    const out = h("output", {}, Math.round(bg.opacity * 100) + "%");
-    op.addEventListener("input", () => { out.textContent = op.value + "%"; commit({ ...S.layout, background: { ...S.layout.background, opacity: +op.value / 100 } }, "bgop"); });
-    box.append(h("div", { class: "field" }, h("span", { class: "field-label" }, "Opacity"), h("div", { class: "lp-range-row" }, op, out)));
-    box.append(switchRow("Lock photo", bg.locked, v => commit({ ...S.layout, background: { ...S.layout.background, locked: v } }), "Unlock to move or resize it with the Select tool"));
-  } else box.append(h("p", { class: "dim small" }, "Take a photo of your house (or tree, window…) from the front, import it, and draw over it."));
+  renderPhotoSection(box);
   // grid
   box.append(h("div", { class: "lp-divider" }), h("span", { class: "px-label" }, "Grid"));
   box.append(switchRow("Show grid", S.prefs.grid, v => setGrid(v)));
@@ -1247,6 +1625,115 @@ function renderLayoutPane() {
   del.onclick = () => layoutAction("delete");
   box.append(del);
 }
+// photo & wireframe ---------------------------------------------------
+const LINE_COLOR_NAMES = { accent: "Blue", white: "White", warm: "Warm" };
+function renderPhotoSection(pane) {
+  const bg = S.layout.background;
+  const status = h("span", { class: "lp-wire-status", id: "wireStatus", role: "status", "aria-live": "polite" });
+  pane.append(h("div", { class: "lp-divider" }));
+  const box = h("div", { class: "lp-photo" }, h("div", { class: "lp-h" }, h("span", { class: "px-label" }, "Photo & wireframe"), status));
+  pane.append(box);
+  setWireBusy(S.wireBusy);
+  const imp = h("button", { class: "btn btn-sm btn-subtle", type: "button", html: `${icon("image")} ${bg ? "Replace photo" : "Import photo"}` });
+  imp.onclick = () => $("#photoInput").click();
+  if (!bg) {
+    box.append(h("p", { class: "dim small" }, "Take a photo of your house (or tree, window…) from the front and import it. It becomes a line drawing you can trace over — or let Trace roofline find the roof for you."));
+    box.append(h("div", { class: "lp-actions" }, imp));
+    return;
+  }
+  const wire = bg.style === "wireframe";
+  // style: wireframe / photo
+  const seg = h("div", { class: "segmented lp-seg-full", role: "radiogroup", "aria-label": "Show the photo as" });
+  for (const [v, label] of [["wireframe", "Wireframe"], ["photo", "Photo"]]) {
+    const b = h("button", { type: "button", role: "radio", "aria-checked": String(bg.style === v), tabindex: bg.style === v ? "0" : "-1", "data-rkey": "bgstyle:" + v, "data-style": v }, label);
+    b.onclick = () => setBgStyle(v);
+    seg.append(b);
+  }
+  seg.addEventListener("keydown", e => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const v = S.layout.background?.style === "wireframe" ? "photo" : "wireframe";
+    setBgStyle(v);
+    seg.querySelector(`[data-style=${v}]`)?.focus();
+  });
+  box.append(seg);
+  if (wire) {
+    // detail: a new line drawing, made in the background while dragging
+    const want = S.wireWant?.detail ?? bg.detail;
+    const det = h("input", { type: "range", class: "slider", min: "0", max: "100", step: "5", value: String(Math.round(want * 100)), "aria-label": "Wireframe detail", "data-fkey": "bg:detail" });
+    det.style.setProperty("--fill", want * 100 + "%");
+    const out = h("output", {}, String(Math.round(want * 100)));
+    det.addEventListener("input", () => {
+      out.textContent = det.value; det.style.setProperty("--fill", det.value + "%");
+      S.wireWant = { ...S.wireWant, detail: +det.value / 100 };
+      setWireBusy(true); regenWireSoon();
+    });
+    box.append(h("div", { class: "field" }, h("span", { class: "field-label" }, "Detail"), h("div", { class: "lp-range-row" }, det, out)));
+    // line color
+    const cur = S.wireWant?.lineColor ?? bg.lineColor;
+    const chips = h("div", { class: "lp-line-colors", role: "radiogroup", "aria-label": "Line color" });
+    for (const [k, rgb] of Object.entries(M.LINE_COLORS)) {
+      const c = h("button", { class: "chip", type: "button", role: "radio", "aria-checked": String(cur === k), "aria-pressed": String(cur === k), "data-rkey": "bgcolor:" + k, "data-color": k, html: `<i class="swatch" style="background:rgb(${rgb.join(",")});box-shadow:0 0 6px rgb(${rgb.join(",")})"></i><span>${LINE_COLOR_NAMES[k]}</span>` });
+      c.onclick = () => {
+        for (const x of chips.children) { const on = x === c; x.setAttribute("aria-checked", String(on)); x.setAttribute("aria-pressed", String(on)); }
+        S.wireWant = { ...S.wireWant, lineColor: k };
+        setWireBusy(true); regenWire();
+      };
+      chips.append(c);
+    }
+    box.append(h("div", { class: "field" }, h("span", { class: "field-label" }, "Lines"), chips));
+  }
+  const op = h("input", { type: "range", class: "slider", min: "0", max: "100", value: String(Math.round(bg.opacity * 100)), "aria-label": wire ? "Wireframe opacity" : "Photo opacity", "data-fkey": "bg:opacity" });
+  op.style.setProperty("--fill", bg.opacity * 100 + "%");
+  const out = h("output", {}, Math.round(bg.opacity * 100) + "%");
+  op.addEventListener("input", () => { out.textContent = op.value + "%"; op.style.setProperty("--fill", op.value + "%"); commit({ ...S.layout, background: { ...S.layout.background, opacity: +op.value / 100 } }, "bgop"); });
+  box.append(h("div", { class: "field" }, h("span", { class: "field-label" }, "Opacity"), h("div", { class: "lp-range-row" }, op, out)));
+  box.append(switchRow("Lock photo", bg.locked, v => commit({ ...S.layout, background: { ...S.layout.background, locked: v } }), "Unlock to move or resize it with the Select tool"));
+  const tr = h("button", { class: "btn btn-sm btn-subtle lp-trace-btn", type: "button", "data-rkey": "bg:trace", html: `${icon("trace")} <span>Trace roofline</span><kbd>T</kbd>` });
+  tr.title = "Find the roof edges on the photo and turn them into runs";
+  tr.onclick = () => { if (isPhone()) openSheet(false); setTool("trace"); };
+  box.append(tr);
+  const rm = h("button", { class: "btn btn-sm btn-ghost", type: "button" }, "Remove");
+  rm.onclick = () => { wireTok++; S.wireWant = null; setWireBusy(false); commit({ ...S.layout, background: null }); toast("Photo removed", { action: { label: "Undo", onClick: undo } }); };
+  box.append(h("div", { class: "lp-actions" }, imp, rm));
+}
+function setWireBusy(on) {
+  S.wireBusy = on;
+  const el = $("#wireStatus");
+  if (el) el.innerHTML = on ? `<span class="spinner" aria-hidden="true"></span> Generating…` : "";
+}
+function setBgStyle(style) {
+  const bg = S.layout?.background;
+  if (!bg || bg.style === style) return;
+  if (style === "wireframe" && !bg.wire) { setWireBusy(true); regenWire({ style }); return; }
+  commit({ ...S.layout, background: { ...bg, style } });
+}
+// newest request wins: older line drawings that finish late are dropped
+let wireTok = 0;
+const regenWireSoon = debounce(() => regenWire(), 250);
+async function regenWire({ style } = {}) {
+  const bg0 = S.layout?.background;
+  if (!bg0) { setWireBusy(false); return; }
+  const want = { detail: S.wireWant?.detail ?? bg0.detail, lineColor: S.wireWant?.lineColor ?? bg0.lineColor };
+  const tok = ++wireTok, id = S.layout.id;
+  setWireBusy(true);
+  try {
+    const V = await vision();
+    const wire = await V.wireframeDataUrl(bg0.src, { detail: want.detail, color: M.LINE_COLORS[want.lineColor], maxSize: 1600 });
+    const bg = S.layout?.background;
+    if (tok !== wireTok || S.layout.id !== id || !bg || bg.src !== bg0.src) return;
+    S.wireWant = null;
+    commit({ ...S.layout, background: { ...bg, ...want, wire, style: style || bg.style } }, "bgwire");
+  } catch (e) {
+    if (tok !== wireTok || superseded(e) || S.layout?.id !== id) return;
+    console.warn("wireframe", e);
+    S.wireWant = null;
+    const bg = S.layout?.background;
+    if (bg && bg.style === "wireframe" && !bg.wire) commit({ ...S.layout, background: { ...bg, style: "photo" } });
+    else renderPanel();
+    toast(bg?.wire ? "Couldn't update the line drawing — kept the previous one" : "Couldn't make a line drawing from this photo — showing the photo", { kind: "warn" });
+  } finally { if (tok === wireTok) setWireBusy(false); }
+}
 function addTemplate(t) {
   const { runs } = t.build();
   let layout = S.layout, last = null;
@@ -1262,6 +1749,7 @@ function addTemplate(t) {
 
 async function importPhoto(file) {
   if (!file || !S.layout) return;
+  const id = S.layout.id;
   try {
     let src, w, h0;
     const url = URL.createObjectURL(file);
@@ -1274,19 +1762,33 @@ async function importPhoto(file) {
       src = c.toDataURL("image/jpeg", 0.82);
       w = c.width; h0 = c.height;
     } finally { URL.revokeObjectURL(url); }
+    // the line drawing (the app's look); the photo is kept to switch back to
+    const prev = S.layout.background;
+    const detail = prev?.detail ?? 0.5, lineColor = prev?.lineColor || "accent";
+    let wire = null;
+    wireTok++; S.wireWant = null; setWireBusy(false);
+    showBusy("Making a line drawing…");
+    try { wire = await (await vision()).wireframeDataUrl(src, { detail, color: M.LINE_COLORS[lineColor], maxSize: 1600 }); }
+    catch (e) { console.warn("wireframe", e); }
+    finally { hideBusy(); }
+    if (S.layout?.id !== id) return;
     const L = S.layout;
+    const look = { style: wire ? "wireframe" : "photo", wire, detail, lineColor, opacity: prev?.opacity ?? (wire ? 0.9 : 0.6) };
     let canvas = L.canvas, bg;
     if (!L.runs.length) {
       canvas = { w: 1600, h: Math.round((1600 * h0) / w) };
-      bg = { src, x: 0, y: 0, w: 1600, h: canvas.h, opacity: 0.6, locked: true };
+      bg = { src, x: 0, y: 0, w: 1600, h: canvas.h, locked: true, ...look };
     } else {
       const k = Math.min(L.canvas.w / w, L.canvas.h / h0);
-      bg = { src, x: round1((L.canvas.w - w * k) / 2), y: round1((L.canvas.h - h0 * k) / 2), w: round1(w * k), h: round1(h0 * k), opacity: 0.6, locked: false };
+      bg = { src, x: round1((L.canvas.w - w * k) / 2), y: round1((L.canvas.h - h0 * k) / 2), w: round1(w * k), h: round1(h0 * k), locked: false, ...look };
     }
+    traceImg = null;
+    if (S.tool === "trace") setTool("select");
     commit({ ...L, canvas, background: bg });
     view.fit();
-    toast(bg.locked ? "Photo added — trace your lights over it" : "Photo added — it's unlocked so you can move/resize it", { kind: "success" });
-  } catch (e) { toast(`Couldn't import the photo: ${e.message}`, { kind: "error" }); }
+    if (!wire) toast("Photo added — couldn't make a line drawing from it, so it's shown as a photo", { kind: "warn" });
+    else toast(bg.locked ? "Photo added as a line drawing — trace your lights over it, or press T to find the roofline" : "Photo added — it's unlocked so you can move/resize it", { kind: "success" });
+  } catch (e) { hideBusy(); toast(`Couldn't import the photo: ${e.message}`, { kind: "error" }); }
 }
 
 // ------------------------------------------------------------ new layout dialog
@@ -1467,7 +1969,7 @@ function renderHelp() {
     ["Tools", null],
     ...TOOLS.filter(t => t !== "|").map(t => [t.key.toUpperCase(), t.name]),
     ["Drawing", null],
-    ["Enter", "Finish the path"], ["Esc", "Cancel / deselect"], ["Backspace", "Remove last point while drawing"],
+    ["Enter", "Finish the path / add the traced edges"], ["←  →  Space", "Trace roofline: pick edges"], ["Esc", "Cancel / deselect"], ["Backspace", "Remove last point while drawing"],
     ["Shift", "Snap angle (15°) / keep square"], ["Alt", "Don't snap to the grid"],
     ["Delete", "Delete the selected point or run"], ["Arrows", "Nudge (Shift: ×10)"], ["Ctrl D", "Duplicate run"],
     ["View", null],
@@ -1485,6 +1987,7 @@ function onKey(e) {
   lastKeyEvent = e;
   if (e.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
   const k = e.key, mod = e.ctrlKey || e.metaKey;
+  if ((k === "Enter" || k === " ") && e.target.closest?.("button, a, [role=radio], [role=tab]")) return;   // the control handles it
   if (mod && (k === "z" || k === "Z")) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && (k === "y" || k === "Y")) { e.preventDefault(); redo(); return; }
   if (mod && (k === "d" || k === "D")) { e.preventDefault(); const r = selRun(); if (r) { const d = M.duplicateRun(S.layout, r.id, 24, 24); commit(d.layout); select(d.run.id); } return; }
@@ -1494,6 +1997,20 @@ function onKey(e) {
     if (k === "Enter") { e.preventDefault(); finishPath(); return; }
     if (k === "Escape") { S.draft = null; $("#drawBar").hidden = true; view.invalidate(); renderHint(); return; }
     if (k === "Backspace" || k === "Delete") { e.preventDefault(); S.draft.points.pop(); if (!S.draft.points.length) { S.draft = null; $("#drawBar").hidden = true; } view.invalidate(); return; }
+  }
+  if (S.tool === "trace" && S.trace) {
+    if (k === "Escape") { e.preventDefault(); if (S.drag) { S.drag = null; view.invalidate(); } else setTool("select"); return; }
+    if (k === "Enter" && S.trace.phase === "pick") { e.preventDefault(); addTraceRuns(); return; }
+    // keyboard picking: arrows walk the edges (left to right), Space adds / leaves one out
+    const T = S.trace;
+    if (T.phase === "pick" && T.segs.length && (k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown")) {
+      e.preventDefault();
+      const order = T.segs.map((s, i) => [Math.min(s.a[0], s.b[0]), i]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+      const at = order.indexOf(T.hover), dir = k === "ArrowLeft" || k === "ArrowUp" ? -1 : 1;
+      T.hover = order[at < 0 ? (dir > 0 ? 0 : order.length - 1) : (at + dir + order.length) % order.length];
+      view.invalidate(); return;
+    }
+    if (T.phase === "pick" && k === " " && T.hover >= 0) { e.preventDefault(); toggleSeg(T.hover); return; }
   }
   if (k === "Escape") { if (S.drag) cancelGesture(); else if (S.sel.size) { S.sel.clear(); renderPanel(); } else select(null); view.invalidate(); return; }
   if (k === "Delete" || k === "Backspace") {
@@ -1649,6 +2166,6 @@ async function boot() {
   else { renderAll(); setSave("idle", ""); }
   if (m === "live" || m === "preview") setMode(m);
   // test/perf hook
-  window.__layoutEditor = { S, view, M, commit, setMode, setTool, select };
+  window.__layoutEditor = { S, view, M, commit, setMode, setTool, select, undo };
 }
 boot();

@@ -479,3 +479,42 @@ describe("misc", () => {
     assert.ok(performance.now() - t < 100);
   });
 });
+
+describe("background: photo & wireframe", () => {
+  const PNG = "data:image/png;base64,iVBORw0KGgo=";
+  test("old layouts default to the photo style", () => {
+    const b = M.normalizeLayout({ background: { src: "data:image/jpeg;base64,xx", x: 1, y: 2, w: 3, h: 4 } }).background;
+    assert.deepEqual({ style: b.style, wire: b.wire, detail: b.detail, lineColor: b.lineColor }, { style: "photo", wire: null, detail: 0.5, lineColor: "accent" });
+  });
+  test("wireframe fields are kept and cleaned", () => {
+    const b = M.normalizeLayout({ background: { src: "data:image/jpeg;base64,xx", style: "wireframe", wire: PNG, detail: 0.8, lineColor: "warm" } }).background;
+    assert.deepEqual({ style: b.style, wire: b.wire, detail: b.detail, lineColor: b.lineColor }, { style: "wireframe", wire: PNG, detail: 0.8, lineColor: "warm" });
+    const bad = M.normalizeLayout({ background: { src: "data:x", style: "sketch", wire: "javascript:1", detail: 7, lineColor: "pink" } }).background;
+    assert.deepEqual({ style: bad.style, wire: bad.wire, detail: bad.detail, lineColor: bad.lineColor }, { style: "photo", wire: null, detail: 1, lineColor: "accent" });
+  });
+  test("normalize stays idempotent with a wireframe", () => {
+    const l = M.normalizeLayout({ background: { src: "data:x", style: "wireframe", wire: PNG, detail: 0.3, lineColor: "white" } });
+    assert.deepEqual(M.normalizeLayout(JSON.parse(JSON.stringify(l))), l);
+  });
+  test("image pixels ↔ layout coordinates through the background rect", () => {
+    const bg = { x: 100, y: 50, w: 800, h: 400 };
+    assert.deepEqual(M.imageToLayout(bg, 1200, 600, [600, 300]), [500, 250]);
+    assert.deepEqual(M.imageToLayout(bg, 1200, 600, [0, 0]), [100, 50]);
+    assert.deepEqual(M.layoutToImage(bg, 1200, 600, [900, 450]), [1200, 600]);
+  });
+});
+
+describe("distributeLeds", () => {
+  test("proportional to length, exact total", () => {
+    assert.deepEqual(M.distributeLeds([100, 300], 100), [25, 75]);
+    const c = M.distributeLeds([10, 20, 30], 7);
+    assert.equal(c.reduce((a, b) => a + b, 0), 7);
+    assert.ok(c[2] >= c[1] && c[1] >= c[0]);
+  });
+  test("every path gets the minimum when the total allows it", () => {
+    assert.deepEqual(M.distributeLeds([1, 1000], 50, 2).map(v => v >= 2), [true, true]);
+    assert.equal(M.distributeLeds([1, 1000], 50, 2).reduce((a, b) => a + b, 0), 50);
+    assert.deepEqual(M.distributeLeds([5, 5, 5], 2, 2).reduce((a, b) => a + b, 0), 2);
+    assert.deepEqual(M.distributeLeds([], 10), []);
+  });
+});

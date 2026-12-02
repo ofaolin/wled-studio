@@ -111,7 +111,46 @@ export function normalizeBackground(b) {
     w: Math.max(1, num(b.w, DEFAULT_CANVAS.w)), h: Math.max(1, num(b.h, DEFAULT_CANVAS.h)),
     opacity: clamp(num(b.opacity, 0.6), 0, 1),
     locked: b.locked !== false,
+    // how it's shown: the photo itself, or `wire` — line art made from it (transparent PNG)
+    style: b.style === "wireframe" ? "wireframe" : "photo",
+    wire: typeof b.wire === "string" && /^data:image\/(png|webp);base64,/.test(b.wire) ? b.wire : null,
+    detail: clamp(num(b.detail, 0.5), 0, 1),
+    lineColor: LINE_COLORS[b.lineColor] ? b.lineColor : "accent",
   };
+}
+/** Wireframe line colors (background.lineColor) → RGB. */
+export const LINE_COLORS = Object.freeze({ accent: [106, 168, 255], white: [228, 234, 244], warm: [255, 196, 122] });
+
+/** Image pixel (of an image `pw`×`ph` stretched over the background rect) → layout coordinates. */
+export function imageToLayout(bg, pw, ph, p) { return [bg.x + (p[0] * bg.w) / pw, bg.y + (p[1] * bg.h) / ph]; }
+/** Layout coordinates → image pixel of a `pw`×`ph` image stretched over the background rect. */
+export function layoutToImage(bg, pw, ph, p) { return [((p[0] - bg.x) * pw) / bg.w, ((p[1] - bg.y) * ph) / bg.h]; }
+
+/**
+ * Split `total` LEDs over paths of the given lengths, proportional to length
+ * (largest remainder), each getting at least `min` while the total allows it.
+ */
+export function distributeLeds(lengths, total, min = 2) {
+  const n = lengths.length;
+  if (!n) return [];
+  total = Math.max(0, Math.round(total));
+  const sum = lengths.reduce((a, b) => a + Math.max(0, b), 0);
+  const raw = lengths.map(l => (sum > 0 ? (Math.max(0, l) / sum) * total : total / n));
+  const out = raw.map(Math.floor);
+  let left = total - out.reduce((a, b) => a + b, 0);
+  const order = raw.map((v, i) => [v - Math.floor(v), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let k = 0; left > 0; k = (k + 1) % n, left--) out[order[k][1]]++;
+  // short paths get the minimum, taken from the longest ones
+  const lo = Math.min(min, Math.floor(total / n));
+  for (let i = 0; i < n; i++) {
+    while (out[i] < lo) {
+      let j = -1;
+      for (let k = 0; k < n; k++) if (out[k] > lo && (j < 0 || out[k] > out[j])) j = k;
+      if (j < 0) break;
+      out[j]--; out[i]++;
+    }
+  }
+  return out;
 }
 
 /** Fill in defaults, drop garbage, dedupe ids. Never throws. */

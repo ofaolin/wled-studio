@@ -13,7 +13,8 @@
 //   dragPan      true   one-pointer drag pans (set false when the page handles pointer tools;
 //                       middle button, space+drag and two-finger gestures still pan)
 //   showPaths    true   draw each run's path / matrix outline faintly
-//   showBackground true draw layout.background (photo)
+//   showBackground true draw layout.background: the photo, or its wireframe
+//                       (background.style "wireframe" + background.wire)
 //   labels       false  LED index labels
 //   grid         0      grid size in layout units (0 = none)
 //   showCanvas   false  outline the layout's logical canvas
@@ -60,7 +61,8 @@ export class LayoutView {
     this._static = document.createElement("canvas");
     this._sprites = new Map();
     this._colorStr = new Map();
-    this._bgImg = null; this._bgSrc = null;
+    this._imgs = new Map();        // image data URL → { img, ready } (photo and wireframe)
+    this._bgShown = null;          // last background image drawn (kept while the next one decodes)
     this._pointers = new Map(); this._pan = null; this._space = false;
     this._bind();
     this._resize();
@@ -72,11 +74,10 @@ export class LayoutView {
     this.layout = layout;
     this.geom = layout ? computeGeometry(layout) : null;
     this._runLabelStep = null;
-    const src = layout?.background?.src || null;
-    if (src !== this._bgSrc) {
-      this._bgSrc = src; this._bgImg = null;
-      if (src) { const img = new Image(); img.onload = () => { if (this._bgSrc === src) { this._bgImg = img; this._invalidateStatic(); } }; img.src = src; }
-    }
+    const bg = layout?.background;
+    if (!bg) this._bgShown = null;
+    else { this._image(bg.src); if (bg.wire) this._image(bg.wire); }
+    this._pruneImages(bg);
     this.canvas.setAttribute("aria-label", layout ? `${layout.name}: ${this.geom.n} lights` : "Layout");
     if (first || !this._fitted) this.fit();
     this._invalidateStatic();
@@ -132,10 +133,39 @@ export class LayoutView {
     for (const [t, ev, fn, o] of this._listeners) t.removeEventListener(ev, fn, o);
     this._ro?.disconnect(); this._io?.disconnect();
     if (this.canvas.parentElement === this.el && this.el !== this.canvas) this.canvas.remove();
-    this.frames.clear(); this._sprites.clear();
+    this.frames.clear(); this._sprites.clear(); this._imgs.clear(); this._bgShown = null;
   }
 
   // ---------------- internals ----------------
+  /** Decoded image for a data URL (starts loading it the first time). */
+  _image(src) {
+    if (!src) return null;
+    let e = this._imgs.get(src);
+    if (!e) {
+      e = { img: new Image(), ready: false };
+      e.img.decoding = "async";
+      e.img.onload = () => { e.ready = true; if (this._imgs.get(src) === e) this._invalidateStatic(); };
+      e.img.onerror = () => { e.failed = true; };
+      e.img.src = src;
+      this._imgs.set(src, e);
+    }
+    return e;
+  }
+  /** Drop images the layout no longer uses (keeps a few: undo / switching back is instant). */
+  _pruneImages(bg) {
+    if (this._imgs.size <= 6) return;
+    const keep = new Set([bg?.src, bg?.wire].filter(Boolean));
+    for (const k of this._imgs.keys()) { if (this._imgs.size <= 4) break; if (!keep.has(k)) this._imgs.delete(k); }
+  }
+  /** The background image to draw now: the wireframe or the photo; while it decodes, the previous one. */
+  _bgImage(bg) {
+    const want = bg.style === "wireframe" && bg.wire ? bg.wire : bg.src;
+    const e = this._image(want);
+    if (e?.ready) return (this._bgShown = { img: e.img, photo: bg.src });
+    if (e?.failed && want !== bg.src) { const p = this._image(bg.src); if (p?.ready) return { img: p.img, photo: bg.src }; }
+    // same photo (style / detail / color changing): keep the previous picture until the new one is ready
+    return this._bgShown?.photo === bg.src ? this._bgShown : null;
+  }
   _viewChanged() { this._invalidateStatic(); this.opts.onViewChange?.(this); }
   _invalidateStatic() { this._staticDirty = true; this.invalidate(); }
   _schedule() {
@@ -280,9 +310,10 @@ export class LayoutView {
       ctx.fillStyle = "#10131a"; ctx.fillRect(0, 0, L.canvas.w, L.canvas.h);
     }
     const bg = L.background;
-    if (bg && this._bgImg && this.opts.showBackground) {
-      ctx.globalAlpha = bg.opacity; ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(this._bgImg, bg.x, bg.y, bg.w, bg.h); ctx.globalAlpha = 1;
+    const shown = bg && this.opts.showBackground ? this._bgImage(bg) : null;
+    if (shown) {
+      ctx.globalAlpha = bg.opacity; ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(shown.img, bg.x, bg.y, bg.w, bg.h); ctx.globalAlpha = 1;
     }
     if (this.opts.grid > 0) this._drawGrid(ctx);
     if (this.opts.showCanvas) { ctx.strokeStyle = "#2a303c"; ctx.lineWidth = 1 / s; ctx.strokeRect(0, 0, L.canvas.w, L.canvas.h); }
