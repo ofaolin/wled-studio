@@ -19,6 +19,8 @@ export const DEFAULTS = {
   idleTimeoutMs: 20000,           // no bytes from the controller for this long while streaming a body
   totalTimeoutMs: 180000,         // hard cap for one proxied exchange
   breakerMs: 3000,                // after "unreachable", fail queued requests fast for this long
+  busyRetries: 2,                 // browser GET/HEAD answered 503 (busy): try again this many times
+  busyRetryMs: 250,               // … after 250 ms, 500 ms
   maxInternalBody: 8 * 1024 * 1024,
 };
 
@@ -196,7 +198,17 @@ export async function proxyHttp(req, res, link, subPath, { log } = {}) {
       link.inflight++;
       const totalT = setTimeout(() => ac.abort(codedError("TOTAL_TIMEOUT", "total timeout")), totalMs);
       try {
-        const { upRes } = await link.open({ method: req.method, path: subPath, headers, body: hasBody ? req : null, signal: ac.signal });
+        let upRes;
+        // A busy ESP32 answers 503 now and then: retry reads (no body, safe to
+        // repeat) a couple of times while holding the turn, so pages see the answer.
+        for (let attempt = 0; ; attempt++) {
+          ({ upRes } = await link.open({ method: req.method, path: subPath, headers, body: hasBody ? req : null, signal: ac.signal }));
+          const retry = upRes.statusCode === 503 && !hasBody && (req.method === "GET" || req.method === "HEAD") && attempt < link.opts.busyRetries;
+          if (!retry) break;
+          upRes.resume();
+          await new Promise(r => setTimeout(r, link.opts.busyRetryMs * (attempt + 1)));
+          if (ac.signal.aborted) return;
+        }
         const out = {};
         for (const [k, v] of Object.entries(upRes.headers)) if (!HOP.has(k)) out[k] = v;
         const status = upRes.statusCode;

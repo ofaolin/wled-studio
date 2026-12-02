@@ -63,3 +63,23 @@ test("never seen + only 503s → not online", async () => {
   const { c } = await make(w.host);
   try { assert.equal((await c.poll("c_b")).online, false); } finally { c.stop(); w.server.close(); }
 });
+
+test("proxied reads answered 503 are retried while holding the turn; writes are not", async () => {
+  const { startApp, request } = await import("./helpers.js");
+  const w = await busyWled();
+  const s = await startApp({ linkOptions: { busyRetryMs: 10 } });
+  try {
+    const id = (await request(s.base, "/api/controllers", { method: "POST", body: { name: "B", host: w.host }, headers: { "content-type": "application/json" } })).json().id;
+    w.st.busyLeft = 2; w.st.seen = 0;
+    const r = await request(s.base, `/c/${id}/presets.json`);
+    assert.equal(r.status, 200);
+    assert.equal(w.st.seen, 3);
+    w.st.busyLeft = 5; w.st.seen = 0;
+    assert.equal((await request(s.base, `/c/${id}/json/info`)).status, 503, "gives up after 2 retries");
+    assert.equal(w.st.seen, 3);
+    w.st.busyLeft = 1; w.st.seen = 0;
+    const p = await request(s.base, `/c/${id}/json/state`, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+    assert.equal(p.status, 503, "a POST is passed through as is");
+    assert.equal(w.st.seen, 1);
+  } finally { w.server.close(); await s.close(); }
+});
