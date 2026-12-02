@@ -83,3 +83,17 @@ test("proxied reads answered 503 are retried while holding the turn; writes are 
     assert.equal(w.st.seen, 1);
   } finally { w.server.close(); await s.close(); }
 });
+
+test("server-side writes (power, schedules) retry a controller's 503 instead of failing", async () => {
+  const w = await busyWled();
+  const { c } = await make(w.host);
+  c.links.get("c_b").opts.busyRetryMs = 10;
+  try {
+    w.st.busyLeft = 2; w.st.seen = 0;
+    const s = await c.setPower("c_b", false);
+    assert.equal(w.st.seen, 3);
+    assert.ok(s);
+    w.st.busyLeft = 3; w.st.seen = 0;
+    await assert.rejects(c.setPower("c_b", true), /HTTP 503/);
+  } finally { c.stop(); w.server.close(); }
+});

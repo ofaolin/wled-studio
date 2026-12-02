@@ -375,8 +375,8 @@ export class Controllers {
   }
 }
 
-// answered "busy" (503) or dropped the connection mid-way: worth another try
-const isBusy = e => e?.code === "HTTP_503" || e?.code === "ECONNRESET" || e?.code === "EPIPE" || /socket hang up/.test(e?.message || "");
+// dropped the connection mid-way: worth another try (503s are retried by link.json)
+const isBusy = e => e?.code === "ECONNRESET" || e?.code === "EPIPE" || /socket hang up/.test(e?.message || "");
 
 function normState(s) { return s === "on" || s === "off" ? s : "unavailable"; }
 

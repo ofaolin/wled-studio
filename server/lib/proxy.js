@@ -162,8 +162,15 @@ export class ControllerLink {
   }
 
   // GET/POST returning parsed JSON, throwing on HTTP errors.
+  // A 503 from WLED means "busy, not done": the request is repeated (busyRetries
+  // times) so a power switch or a schedule doesn't fail on one busy moment.
   async json(path, body, opts = {}) {
-    const r = await this.request({ method: body === undefined ? "GET" : "POST", path, json: body, ...opts });
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      r = await this.request({ method: body === undefined ? "GET" : "POST", path, json: body, ...opts });
+      if (r.status !== 503 || attempt >= this.opts.busyRetries) break;
+      await new Promise(res => setTimeout(res, this.opts.busyRetryMs * (attempt + 1)));
+    }
     if (r.status < 200 || r.status >= 300) throw new UpstreamError(502, `controller answered HTTP ${r.status} for ${path}`, { code: "HTTP_" + r.status });
     return r.json();
   }
