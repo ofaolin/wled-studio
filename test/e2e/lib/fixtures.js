@@ -32,6 +32,8 @@ class Guard {
       if (m.type() !== "error") return;
       const text = m.text(), url = m.location()?.url || "";
       if (/status of 404/.test(text) && KNOWN_404.test(url)) return;
+      // the flaky Porch answers 503 on purpose; the server retries reads twice, so a rare one still gets through
+      if (/status of 503/.test(text) && /\/c\/c_prch\//.test(url)) return;
       if (this.network && NETWORK_TEXT.test(text)) return;
       if (this.allowed.some(re => re.test(text))) return;
       this.errors.push(`[${where()}] console.error: ${text}${url ? " @ " + url : ""}`);

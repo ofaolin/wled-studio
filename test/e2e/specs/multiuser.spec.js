@@ -89,7 +89,8 @@ test("a device saving a custom effect while another saves a scene: nothing lost"
   for (const n of ["Dev A 0", "Dev B 2"]) expect(names).toContain(n);   // earlier writes survive
 });
 
-test("two devices editing one layout: the second save gets a conflict, not a silent overwrite", async ({ newPage, stack }) => {
+test("two devices editing one layout: the second save gets a conflict, not a silent overwrite", async ({ newPage, stack, guard }) => {
+  guard.allow(/409 \(Conflict\)/);   // the losing save's PUT answers 409: Chrome logs it
   const l = await stack.api("POST", "/api/layouts", { name: "Shared", runs: [{ controllerId: stack.ctl[KEY].id, start: 0, count: 50, points: [[0, 0], [800, 0]] }] });
   const a = await newPage(), b = await newPage();
   for (const p of [a, b]) { await p.goto(`/layout.html?id=${l.id}`); await p.waitForFunction(() => window.__layoutEditor?.S.layout?.name === "Shared"); }

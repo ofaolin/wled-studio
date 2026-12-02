@@ -13,7 +13,10 @@ test.beforeAll(async () => {
     try { extra = await startEmulator({ port: 14000 + Math.floor(Math.random() * 999), name: "Garage", leds: 42, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "e2e-garage-")) }); } catch {}
   }
 });
-test.afterAll(async () => {
+test.afterAll(async ({ stack }) => {
+  // leave the shared stack as it was, even when a test above failed half way
+  for (const c of (await stack.api("GET", "/api/controllers")).controllers)
+    if (extra && c.host === `127.0.0.1:${extra.port}`) await stack.api("DELETE", `/api/controllers/${c.id}`);
   await extra?.close();
 });
 
@@ -89,7 +92,9 @@ test("reorder with the arrow buttons; the dashboard follows live", async ({ page
   await expect(dash.locator("#cards .ctl-card").nth(before.length - 1)).toHaveAttribute("data-id", last);
 });
 
-test("delete a controller; it leaves the dashboard and schedules", async ({ page, newPage, stack }) => {
+test("delete a controller; it leaves the dashboard and schedules", async ({ page, newPage, stack, guard }) => {
+  // the open dashboard may be fetching the card's scenes at the moment it's deleted: that one 404 is expected
+  guard.allow(/status of 404/);
   const g = (await stack.api("GET", "/api/controllers")).controllers.find(c => c.name === "Garage door");
   const sched = await stack.api("POST", "/api/schedules", { name: "Garage test", controllers: [g.id, stack.ctl.roof.id], trigger: { type: "time", time: "03:00" }, action: { type: "brightness", bri: 10 } });
   const dash = await newPage();

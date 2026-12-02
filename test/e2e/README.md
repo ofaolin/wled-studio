@@ -22,3 +22,5 @@ E2E_KEEP=1 npm test          # keep the temp data dirs
 - Every page is watched. An uncaught page error fails the test, and so does a `console.error`. The exceptions are the v1 404s for `/wled-studio.json` and `/wled-studio.lock`, and the browser's own network-failure lines in tests that unplug things on purpose (`guard.allowNetwork()`).
 - `out/perf.json`, `out/soak.json` and `out/summary.md` hold the performance table and the soak samples (printed at the end of the run). `out/logs/` holds every process's log, and `out/test-results/` holds traces of failed tests.
 - The server runs through `lib/server-launcher.js`. That is `createApp()` with a 1 s scheduler tick and a 3 s HA poll, plus a debug port reporting memory, sockets and queues.
+- On macOS the run holds `caffeinate -i`. Idle "Maintenance Sleep" freezes every timer for about 90 s, which looks exactly like a hung request.
+- The flaky Porch's 503 console lines are allowed (`/c/c_prch/`). The server retries busy reads twice, so they are rare.

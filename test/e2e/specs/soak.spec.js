@@ -28,7 +28,9 @@ test("soak: pages open, live views streaming, scripted actions", async ({ newPag
   for (const [k, p] of Object.entries({ dash, studio, lay })) { cdp[k] = await p.context().newCDPSession(p); await cdp[k].send("Performance.enable"); }
 
   const samples = [];
-  const sample = async (t) => {
+  const within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} took over ${ms} ms`)), ms))]);
+  const sample = async (t) => within(sampleNow(t), 20000, "a sample");
+  const sampleNow = async (t) => {
     await fetch(`http://127.0.0.1:${stack.debugPort}/gc`).catch(() => {});
     const d = await stack.debug();
     const pages = {};
@@ -56,16 +58,18 @@ test("soak: pages open, live views streaming, scripted actions", async ({ newPag
   ];
   const actor = (async () => {
     while (!stop) {
-      try { await actions[n % actions.length](); } catch (e) { failures++; console.log("soak action failed:", e.message.split("\n")[0]); }
+      try { await within(actions[n % actions.length](), 20000, "an action"); } catch (e) { failures++; console.log("soak action failed:", e.message.split("\n")[0]); }
       n++;
       await sleep(5000);
     }
   })();
   const t0 = Date.now();
   await sample(0);
-  while (Date.now() - t0 < MIN * 60000) {
+  for (let i = 1; i <= MIN * 2; i++) {
     await sleep(30000);
-    await sample(Math.round((Date.now() - t0) / 1000));
+    const t = Math.round((Date.now() - t0) / 1000);
+    expect(t, "the machine stalled (slept?) between samples").toBeLessThan(i * 30 + 60);
+    await sample(t);
   }
   stop = true; await actor;
 
