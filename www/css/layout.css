@@ -243,6 +243,7 @@
 .lp-trace-by > button { height: 26px; padding: 0 10px; font-size: var(--fs-sm); white-space: nowrap; }
 .lp-trace-foot { display: flex; align-items: center; gap: var(--s2); }
 .lp-trace-sum { flex: 1; font-size: var(--fs-sm); color: var(--dim); min-width: 0; }
+.lp-trace-hint { font-size: var(--fs-sm); color: var(--dim); line-height: 1.35; margin-top: -2px; }
 .lp[data-tool=trace] .lp-hint { display: none; }
 .lp[data-tool=trace] .lp-canvas canvas { cursor: crosshair; }
 

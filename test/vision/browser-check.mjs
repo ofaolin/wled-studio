@@ -53,11 +53,17 @@ try {
     const du = await C.wireframeDataUrl(url, { detail: 0.5, maxSize: 1600 });
     r.dataUrl = { prefix: du.slice(0, 22), kb: Math.round(du.length * 0.75 / 1024), ms: Math.round(performance.now() - t) };
     r.chain = C.chainSegments(tr.segments.filter(s => s.selected), { joinDist: 12 }).length;
+    // snaps are queued, never superseded: two quick strokes both answer
+    const sg = tr.segments[0], off = [0, 6];
+    const [s1, s2] = await Promise.all([
+      C.snapSegment(img, [sg.a[0] + off[0], sg.a[1] + off[1]], [sg.b[0], sg.b[1] + off[1]], { band: 20 }),
+      C.runVision("snapSegment", img, { a: [10, 10], b: [60, 12], band: 10 })]);
+    r.snap = { first: s1.snapped, firstLen: Math.round(s1.length), second: typeof s2.snapped };
     return r;
   });
   console.log(JSON.stringify(out, null, 1));
   const ok = out.load.w === 800 && out.load.scale > 1 && out.trace.segs > 0 && out.imgIntact && out.supersede.first === "AbortError" &&
-    out.supersede.second === "fulfilled" && out.dataUrl.prefix === "data:image/png;base64," && out.dataUrl.kb < 400;
+    out.supersede.second === "fulfilled" && out.snap.first === true && out.snap.second === "boolean" && out.dataUrl.prefix === "data:image/png;base64," && out.dataUrl.kb < 400;
   if (!ok) failed = true;
   console.log(ok ? "browser check OK" : "browser check FAILED");
 } finally {

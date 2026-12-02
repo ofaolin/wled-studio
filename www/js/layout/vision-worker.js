@@ -5,7 +5,7 @@
 // Large result buffers are transferred back, not copied.
 import * as V from "./vision.js";
 
-const OPS = { wireframe: V.wireframe, traceRoofline: V.traceRoofline, edgeMap: V.edgeMap };
+const OPS = { wireframe: V.wireframe, traceRoofline: V.traceRoofline, edgeMap: V.edgeMap, snapSegment: (img, o) => V.snapSegment(img, o.a, o.b, o) };
 let cachedKey = null, cachedImg = null;
 
 self.onmessage = e => {

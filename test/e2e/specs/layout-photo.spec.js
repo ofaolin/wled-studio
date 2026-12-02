@@ -204,6 +204,61 @@ test("trace roofline: box the roof, toggle an edge, add as runs; one undo remove
   await saved(page);
 });
 
+test("trace: drag along roof edges → they snap to the photo; right-click deletes; add as runs", async ({ page, stack }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/layout.html?id=${layoutId}`);
+  await ready(page);
+  await page.waitForFunction(() => !!window.__layoutEditor.S.layout.background?.wire);
+  await E(page, () => { const { S, commit } = window.__layoutEditor; commit({ ...S.layout, runs: [] }); });
+  await page.locator("#canvasWrap canvas").focus();
+  await page.keyboard.press("t");
+  await expect(page.locator("#traceBar")).toBeVisible();
+  // skip auto-detection: draw the edges by hand
+  await page.locator("#traceBar [data-trace=manual]").click();
+  await page.waitForFunction(() => window.__layoutEditor.S.trace?.phase === "pick");
+  await expect(page.locator("#traceHint")).toContainText("drag along a roof edge to add one");
+  const segs = () => E(page, () => window.__layoutEditor.S.trace.segs.map(s => ({ a: s.a, b: s.b, selected: s.selected, snapped: s.snapped, user: s.user })));
+  const drag = async (p, q) => {
+    const a = await toClient(page, p), b = await toClient(page, q);
+    await page.mouse.move(a.x, a.y); await page.mouse.down();
+    for (let k = 1; k <= 8; k++) await page.mouse.move(a.x + (b.x - a.x) * k / 8, a.y + (b.y - a.y) * k / 8);
+    await page.mouse.up();
+  };
+  // rough strokes: ~10 image px off the rakes, a few degrees skewed, short of the ends
+  const n = async k => page.waitForFunction(k => window.__layoutEditor.S.trace.segs.length === k && !window.__layoutEditor.S.trace.snaps.length, k, { timeout: 15000 });
+  await drag([290, 400], [560, 228]);
+  await n(1);
+  await drag([650, 236], [915, 403]);
+  await n(2);
+  const rake = [[ROOF[0], ROOF[1]], [ROOF[1], ROOF[2]]];
+  for (const [k, s] of (await segs()).entries()) {
+    expect(s).toMatchObject({ selected: true, snapped: true, user: true });
+    expect(distTo(s.a, rake[k]), `edge ${k} start on the rake`).toBeLessThan(4);
+    expect(distTo(s.b, rake[k]), `edge ${k} end on the rake`).toBeLessThan(4);
+  }
+  await page.waitForTimeout(150);
+  await shot(page, "desktop-trace-snapped");
+  // a stroke across empty sky stays as drawn; right-click deletes it
+  await drag([100, 80], [300, 60]);
+  await n(3);
+  expect((await segs())[2].snapped).toBe(false);
+  const m = await segClient(page, 2);
+  await page.mouse.click(m.x, m.y, { button: "right" });
+  await n(2);
+  // add: the two rakes join at the apex into one run along the gable
+  await page.locator("#traceBar [data-trace=ctrl]").selectOption(stack.ctl.roof.id);
+  await page.locator("#traceBar [data-trace=add]").click();
+  await expect(page.locator("#traceBar")).toBeHidden();
+  const runs = await E(page, () => window.__layoutEditor.S.layout.runs);
+  expect(runs.length).toBe(1);
+  const bg = await E(page, () => window.__layoutEditor.S.layout.background);
+  const pts = runs[0].points.map(p => [(p[0] - bg.x) * IMG.w / bg.w, (p[1] - bg.y) * IMG.h / bg.h]);
+  expect(pts.length).toBe(3);
+  for (const p of pts) expect(distTo(p, ROOF)).toBeLessThan(5);
+  expect(Math.hypot(pts[1][0] - ROOF[1][0], pts[1][1] - ROOF[1][1]), "corner snapped to the apex").toBeLessThan(8);
+  await saved(page);
+});
+
 test("trace: T shortcut, whole photo, Esc cancels; typing in the bar doesn't trigger shortcuts", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/layout.html?id=${layoutId}`);

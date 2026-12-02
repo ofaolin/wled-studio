@@ -9,6 +9,7 @@
 //   wireframe(img, { detail, color, alpha, glow }) → { width, height, data } transparent RGBA line art
 //   traceRoofline(img, { box, detail }) → { segments: [{ id, a, b, score, kind, selected, angle, length }], skyline }
 //   chainSegments(segments, { joinDist }) → [[[x, y], ...], ...] polylines
+//   snapSegment(img, a, b, { band, detail, angTol }) → { a, b, snapped, score, angle, length } (stroke → nearby edge)
 //
 // Pipeline overview
 //   luma → separable Gaussian → Sobel → structure-tensor coherence (texture vs.
@@ -184,7 +185,7 @@ function analyzeEdges(img, detail) {
     }
   }
   // connected components: drop specks and texture, classify tone (1 strong / weak secondary)
-  const lab = new Int32Array(n), pts = new Int32Array(n), minLen = Math.max(4, Math.round((8 + 34 * (1 - d)) * k));
+  const lab = new Int32Array(n), pts = new Int32Array(n), cStr = [0], cCnt = [0], minLen = Math.max(4, Math.round((8 + 34 * (1 - d)) * k));
   let comp = 0;
   for (let s = 0; s < n; s++) {
     if (!E[s] || lab[s]) continue;
@@ -202,6 +203,7 @@ function analyzeEdges(img, detail) {
       }
     }
     const ext = Math.hypot(maxx - minx + 1, maxy - miny + 1), straight = ext / cnt, mc = sc / cnt;
+    cStr.push(straight); cCnt.push(cnt);
     let tone;
     if (cnt < minLen) tone = 0;
     else {
@@ -213,7 +215,7 @@ function analyzeEdges(img, detail) {
     }
     for (let t = 0; t < cnt; t++) { const p = pts[t]; if (tone) res.tone[p] = tone; else { E[p] = 0; lab[p] = 0; } }
   }
-  res.lab = lab; res.ncomp = comp;
+  res.lab = lab; res.ncomp = comp; res.cStr = cStr; res.cCnt = cCnt; res.minLen = minLen;
   return res;
 }
 
@@ -395,8 +397,14 @@ export function wireframe(img, { detail = 0.5, color = [106, 168, 255], alpha = 
   for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1; x < w - 1; x++, i++) {
     if (!E[i] || cover[i]) continue;
     const c = r.lab[i], share = cTot[c] ? cCov[c] / cTot[c] : 0;
-    let t = share >= 0.3 ? 0.85 : r.tone[i] >= 1 ? 0.55 : faint;
-    if (share < 0.05 && r.tone[i] < 1 && d < 0.35) continue;
+    // structure: largely explained by straight segments; long smooth contours keep a mid tone;
+    // short wiggly texture (foliage, bare branches) only shows at high detail, faintly
+    let t;
+    if (share >= 0.3) t = 0.85;
+    else if (r.cCnt[c] >= 6 * r.minLen && r.cStr[c] >= 0.45) t = 0.55;
+    else if (share >= 0.12 && r.tone[i] >= 1) t = 0.4;
+    else if (d >= 0.7) t = faint;
+    else continue;
     if (t > A[i]) A[i] = t;
     const s = t * 0.3;
     if (s > A[i - 1]) A[i - 1] = s; if (s > A[i + 1]) A[i + 1] = s; if (s > A[i - w]) A[i - w] = s; if (s > A[i + w]) A[i + w] = s;
@@ -462,7 +470,7 @@ function skyProbability(img, mag, w, h, k) {
       const dist = Math.sqrt((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / cs;
       col = Math.max(col, Math.exp(-0.5 * dist * dist));
     }
-    p[i] = smooth01(sm * col, 0.15, 0.75);
+    p[i] = smooth01(sm * col, 0.15, 0.75) * (1 - 0.7 * smooth01(i / n, 0.55, 0.92)); // sky rarely fills the lower frame
   }
   return { p, T };
 }
@@ -473,7 +481,7 @@ function skyProbability(img, mag, w, h, k) {
  * strength, with an L1 smoothness penalty between columns (DP).
  */
 function skylineSeam(p, gy, mag, w, h, k) {
-  const lam = 0.3, beta = 3, decay = Math.exp(-1 / Math.max(8, 0.15 * h));
+  const lam = 0.5, beta = 3, decay = Math.exp(-1 / Math.max(8, 0.15 * h));
   const eRef = Math.max(20, quantile(mag, 0.9));
   const H = h + 1; // boundary row y ∈ [0, h]
   const arg = new Int32Array(w * H), prev = new Float64Array(H), cur = new Float64Array(H), f = new Float64Array(H), a = new Int32Array(H);
@@ -496,8 +504,17 @@ function skylineSeam(p, gy, mag, w, h, k) {
   }
   let best = 0;
   for (let y = 1; y <= h; y++) if (prev[y] < prev[best]) best = y;
-  const sky = new Int32Array(w);
-  for (let x = w - 1; x >= 0; x--) { sky[x] = best; if (x > 0) best = arg[x * H + best]; }
+  const raw = new Int32Array(w);
+  for (let x = w - 1; x >= 0; x--) { raw[x] = best; if (x > 0) best = arg[x * H + best]; }
+  // remove narrow spikes (a few columns shooting up into a cloud or down a wall) with a running
+  // median; steps wider than the window (house sides) survive
+  const r = Math.max(2, Math.round(0.012 * w)), sky = new Int32Array(w), win = [];
+  for (let x = 0; x < w; x++) {
+    win.length = 0;
+    for (let t = Math.max(0, x - r); t <= Math.min(w - 1, x + r); t++) win.push(raw[t]);
+    win.sort((p, q) => p - q);
+    sky[x] = win[win.length >> 1];
+  }
   return sky;
 }
 
@@ -595,11 +612,11 @@ export function traceRoofline(img, { box = null, detail = 0.5 } = {}) {
     s.ang = Math.atan2(s.uy, s.ux) / DEG;
     s.tilt = Math.abs(s.ang);
     let nx = -s.uy, ny = s.ux; if (ny > 0) { nx = -nx; ny = -ny; } // normal pointing up
-    let on = 0, tot = 0, pa = 0, pb = 0, ta = 0, tb = 0, cnt = 0, below = 0, solid = 0;
+    let on = 0, tot = 0, pa = 0, pb = 0, ta = 0, tb = 0, cnt = 0, below = 0, solid = 0, sdist = 0, sdn = 0;
     for (let t = 0; t <= s.len; t += 2) {
       const x = s.x1 + s.ux * t, y = s.y1 + s.uy * t, X = Math.round(x), Y = Math.round(y);
       tot++;
-      if (X >= 0 && Y >= 0 && X < w && Y < h && dist[Y * w + X] <= sideTol) on++;
+      if (X >= 0 && Y >= 0 && X < w && Y < h) { if (dist[Y * w + X] <= sideTol) on++; sdist += dist[Y * w + X]; sdn++; }
       const A = at(p, x + nx * probe, y + ny * probe), B = at(p, x - nx * probe, y - ny * probe);
       const TA = at(T, x + nx * probe * 1.6, y + ny * probe * 1.6), TB = at(T, x - nx * probe * 1.6, y - ny * probe * 1.6);
       if (A >= 0 && B >= 0) { pa += A; pb += B; ta += TA; tb += TB; cnt++; }
@@ -634,11 +651,14 @@ export function traceRoofline(img, { box = null, detail = 0.5 } = {}) {
     }
     s.step = sn ? step / sn : 0; s.thin = sn ? thin / sn : 0;
     const wireLike = s.thin > 8 && s.step < 0.6 * s.thin + 6;
-    s.wire = Math.min(s.skyA, s.skyB) > 0.5 || (wn && Math.min(wa, wb) / wn > 0.55 && s.skyB > 0.25) || (wireLike && Math.max(s.skyA, wn ? wa / wn : 0) > 0.35) ? 1 : 0;
+    s.wire = (s.skyA > 0.45 && s.skyB > 0.42) || (wn && Math.min(wa, wb) / wn > 0.55 && s.skyB > 0.25) || (wireLike && Math.max(s.skyA, wn ? wa / wn : 0) > 0.35) ? 1 : 0;
     // low in the frame (ground lines, foundations, fences) and foliage below the line
     const ym = (s.y1 + s.y2) / 2 / h;
     s.lowPen = boxed ? 0 : smooth01(ym, 0.7, 0.86) * 0.9; // a user box frames the roof: no position prior
-    s.sil = hasSky ? Math.max(s.onSky * smooth01(s.skyA - s.skyB, 0.1, 0.5), 0.85 * smooth01(s.skyA, 0.3, 0.75) * (1 - smooth01(s.skyB, 0.15, 0.45))) : 0;
+    s.skyDist = sdn ? sdist / sdn : 1e9;
+    // "sky" above a line far below the silhouette is a pale wall, not sky
+    s.sil = hasSky ? Math.max(s.onSky * smooth01(s.skyA - s.skyB, 0.1, 0.5),
+      0.85 * smooth01(s.skyA, 0.3, 0.75) * (1 - smooth01(s.skyB, 0.15, 0.45)) * (1 - smooth01(s.skyDist, 0.05 * h, 0.12 * h))) : 0;
     s.apex = 0; s.hip = 0; s.eave = 0;
   }
   const joinTol = 10 * k + 3;
@@ -783,7 +803,11 @@ export function traceRoofline(img, { box = null, detail = 0.5 } = {}) {
     const v = 0.6 * smooth01(s.bandSolid, 0.55, 0.85) * s.lenF * (ends === 2 ? 1 : ends ? 0.75 : 0.4) * (1 - 0.75 * s.treeish);
     if (v > s.score) s.score = v;
   }
-  for (const s of segs) s.score *= 1 - s.lowPen;
+  for (const s of segs) {
+    s.score *= 1 - s.lowPen;
+    // reaching the top of the frame: background structure (poles, bridge legs, branches), not a roof
+    if (!boxed && Math.min(s.y1, s.y2) < 0.04 * h) s.score *= 0.3;
+  }
   // duplicate suppression: parallel near-coincident lines (fascia/gutter/trim doubles) keep the best,
   // preferring the upper (outer) one on ties
   const ranked = segs.filter(s => s.score > 0).sort((a, b) => (b.score - a.score) || (Math.min(a.y1, a.y2) - Math.min(b.y1, b.y2)));
@@ -831,6 +855,171 @@ export function traceRoofline(img, { box = null, detail = 0.5 } = {}) {
     };
   });
   return { segments, skyline };
+}
+
+// ------------------------------------------------------------------ snap assist
+
+/**
+ * Snap a rough user stroke a→b (img px) to the best straight edge near it:
+ * searches lines within `band` px of the stroke and `angTol` degrees of its
+ * direction, scoring perpendicular gradient (minus along-line gradient, so
+ * texture doesn't count) with polarity coherence, so even weak or partly
+ * occluded edges win. The snapped line is then extended to the edge's real
+ * ends (gaps up to a few px are bridged) or trimmed where the stroke
+ * overshoots it. Without convincing evidence the stroke comes back as is.
+ * → { a: [x,y], b: [x,y], snapped: bool, score: 0..1, angle, length }   (a stays at the stroke's start)
+ */
+export function snapSegment(img, a, b, { band = 24, detail = 0.5, angTol = 10, extend = true } = {}) {
+  const [iw, ih] = checkImg(img);
+  if (!Array.isArray(a) || !Array.isArray(b) || ![a[0], a[1], b[0], b[1]].every(Number.isFinite)) throw new TypeError("vision: snapSegment needs two points");
+  const r1 = v => Math.round(v * 10) / 10;
+  const L0 = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const stroke = { a: [r1(a[0]), r1(a[1])], b: [r1(b[0]), r1(b[1])], snapped: false, score: 0, angle: r1(Math.atan2(b[1] - a[1], b[0] - a[0]) / DEG), length: r1(L0) };
+  if (L0 < 4 || iw < 3 || ih < 3) return stroke;
+  const d = clamp01(+detail || 0), bandPx = Math.max(2, +band || 24), ext = extend ? Math.min(Math.max(30, 0.6 * L0), 800) : 0;
+  const m = bandPx + ext + 6;
+  const x0 = clamp(Math.floor(Math.min(a[0], b[0]) - m), 0, iw), y0 = clamp(Math.floor(Math.min(a[1], b[1]) - m), 0, ih);
+  const x1 = clamp(Math.ceil(Math.max(a[0], b[0]) + m), 0, iw), y1 = clamp(Math.ceil(Math.max(a[1], b[1]) + m), 0, ih);
+  if (x1 - x0 < 3 || y1 - y0 < 3) return stroke;
+  const f = Math.max(1, Math.floor(Math.max(x1 - x0, y1 - y0) / 1000));
+  const im = downscale(img, x0, y0, x1 - x0, y1 - y0, f), w = im.width, h = im.height;
+  if (w < 3 || h < 3) return stroke;
+  const sig = Math.max(0.8, (0.9 + 0.6 * (1 - d)) * scaleOf(iw, ih) / f);
+  const { gx, gy, mag } = sobel(gaussBlur(luma(im), w, h, sig), w, h);
+  const q90 = quantile(mag, 0.9), cap = Math.max(30, 1.5 * q90), thrHit = Math.max(10, 0.22 * q90);
+  // crop coordinates
+  const toC = p => [(p[0] - x0 + 0.5) / f - 0.5, (p[1] - y0 + 0.5) / f - 0.5], toI = p => [x0 + (p[0] + 0.5) * f - 0.5, y0 + (p[1] + 0.5) * f - 0.5];
+  const A = toC(a), Bc = toC(b), L = L0 / f, M = [(A[0] + Bc[0]) / 2, (A[1] + Bc[1]) / 2];
+  const th0 = Math.atan2(Bc[1] - A[1], Bc[0] - A[0]), bandC = bandPx / f;
+  const bil = (G, x, y) => {
+    if (x < 0 || y < 0 || x > w - 1.001 || y > h - 1.001) return NaN;
+    const xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, i = yi * w + xi;
+    return (G[i] * (1 - fx) + G[i + 1] * fx) * (1 - fy) + (G[i + w] * (1 - fx) + G[i + w + 1] * fx) * fy;
+  };
+  // perpendicular response of the line (θ, ρ) at parameter t
+  const resp = (ux, uy, rho, t) => {
+    const x = M[0] + ux * t - uy * rho, y = M[1] + uy * t + ux * rho;
+    const X = bil(gx, x, y), Y = bil(gy, x, y);
+    if (X !== X) return null;
+    const gp = -X * uy + Y * ux, ga = Math.abs(X * ux + Y * uy);
+    return [gp, Math.min(cap, Math.max(0, Math.abs(gp) - ga))];
+  };
+  const score = (th, rho, step) => {
+    const ux = Math.cos(th), uy = Math.sin(th);
+    let s = 0, sg = 0, n = 0;
+    for (let t = -L / 2; t <= L / 2; t += step) {
+      const r = resp(ux, uy, rho, t);
+      if (!r) continue;
+      s += r[1]; sg += Math.sign(r[0]) * r[1]; n++;
+    }
+    if (!n) return -1;
+    const v = (0.5 * s + 0.5 * Math.abs(sg)) / n;
+    return v * (1 - 0.15 * (rho / bandC) ** 2) * (1 - 0.1 * ((th - th0) / (angTol * DEG)) ** 2);
+  };
+  let best = -1, bt = th0, br = 0;
+  const sStep = Math.max(1, L / 150), rhos = [], prof = [], profT = [];
+  for (let rho = -bandC; rho <= bandC + 1e-9; rho += 0.75) rhos.push(rho);
+  for (let ri = 0; ri < rhos.length; ri++) {
+    let pv = -1, pt = th0;
+    for (let dth = -angTol; dth <= angTol + 1e-9; dth += 0.5) { const v = score(th0 + dth * DEG, rhos[ri], sStep); if (v > pv) { pv = v; pt = th0 + dth * DEG; } }
+    prof.push(pv); profT.push(pt);
+    if (pv > best) { best = pv; bt = pt; br = rhos[ri]; }
+  }
+  // several parallel edges (a fascia's top and bottom, trim): take the one nearest the stroke
+  // among the strong local maxima
+  let near = Infinity;
+  for (let ri = 0; ri < rhos.length; ri++) {
+    const v = prof[ri];
+    if (v < 0.6 * best || (ri > 0 && prof[ri - 1] > v) || (ri < rhos.length - 1 && prof[ri + 1] > v)) continue;
+    if (Math.abs(rhos[ri]) < near) { near = Math.abs(rhos[ri]); br = rhos[ri]; bt = profT[ri]; }
+  }
+  best = score(bt, br, sStep);
+  // refine
+  for (const [da, dr, n] of [[0.1, 0.2, 5], [0.03, 0.06, 4]]) {
+    const ct = bt, cr = br;
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+      const th = ct + i * da * DEG, rho = cr + j * dr;
+      if (Math.abs(rho) > bandC + 1 || Math.abs(rho - cr) > 1.5 || Math.abs(th - th0) > (angTol + 0.5) * DEG) continue;
+      const v = score(th, rho, Math.max(0.5, sStep / 2));
+      if (v > best) { best = v; bt = th; br = rho; }
+    }
+  }
+  if (best <= 0) return stroke;
+  // sub-pixel refit: along the line, locate the perpendicular-response peak within ±3 px
+  // (parabolic interpolation) and fit a line through those points, dropping outliers
+  for (let pass = 0; pass < 2; pass++) {
+    const cx0 = Math.cos(bt), cy0 = Math.sin(bt), pts = [];
+    let pl = 0;
+    for (let t = -L / 2; t <= L / 2; t += 1) { const r = resp(cx0, cy0, br, t); if (r) pl += Math.sign(r[0]) * r[1]; }
+    for (let t = -L / 2; t <= L / 2; t += 1) {
+      let bv = -1, bo = 0;
+      const vals = [];
+      for (let o = -3; o <= 3; o += 0.5) {
+        const r = resp(cx0, cy0, br + o, t);
+        // peak location from the raw perpendicular gradient (texture beside an edge would bias r[1])
+        const v = r ? Math.max(0, r[0] * Math.sign(pl || 1)) : 0;
+        vals.push(v);
+        if (v > bv) { bv = v; bo = o; }
+      }
+      if (bv < thrHit) continue;
+      const k0 = Math.round((bo + 3) / 0.5);
+      if (k0 > 0 && k0 < vals.length - 1) { const l = vals[k0 - 1], c = vals[k0], rr = vals[k0 + 1], den = l - 2 * c + rr; if (den < 0) bo += 0.5 * 0.5 * (l - rr) / den; }
+      pts.push([t, br + bo, bv]);
+    }
+    if (pts.length < 6) break;
+    // weighted LSQ of offset vs t: rho(t) = c0 + c1 t, iterate with outlier rejection
+    let c0 = br, c1 = 0;
+    for (let it = 0; it < 3; it++) {
+      let sw = 0, st = 0, so = 0, stt = 0, sto = 0;
+      for (const [t, o, wv] of pts) {
+        if (it && Math.abs(o - (c0 + c1 * t)) > 1.5) continue;
+        sw += wv; st += wv * t; so += wv * o; stt += wv * t * t; sto += wv * t * o;
+      }
+      const den = sw * stt - st * st;
+      if (!sw || Math.abs(den) < 1e-9) break;
+      c1 = (sw * sto - st * so) / den; c0 = (so - c1 * st) / sw;
+    }
+    // new line: offset c0 at t=0, rotated by atan(c1) (rho grows along the normal (-uy, ux))
+    const dth = Math.atan(c1);
+    if (Math.abs(bt + dth - th0) > (angTol + 1) * DEG || Math.abs(c0) > bandC + 3) break;
+    br = c0 * Math.cos(dth); bt += dth;
+  }
+  // evidence along the stroke span, then ends: extend through small gaps, trim overshoot
+  const ux = Math.cos(bt), uy = Math.sin(bt), gap = Math.max(4, 6 * scaleOf(iw, ih) / f, 0.04 * L);
+  // polarity of the edge: the dominant sign inside the stroke
+  let pol = 0;
+  for (let t = -L / 2; t <= L / 2; t += 1) { const r = resp(ux, uy, br, t); if (r) pol += Math.sign(r[0]) * r[1]; }
+  const hit = t => { const r = resp(ux, uy, br, t); return !!r && r[1] >= thrHit && Math.sign(r[0]) === Math.sign(pol || 1); };
+  let hits = 0, tot = 0;
+  for (let t = -L / 2; t <= L / 2; t += 1) { tot++; if (hit(t)) hits++; }
+  const frac = hits / Math.max(1, tot);
+  if (frac < 0.3 || best < thrHit * 0.6) return stroke;
+  // ends: hit density in a sliding window decides — extend outward while the edge is solidly
+  // there (intermittent hits from foliage don't count), trim an overshooting stroke back to it
+  const W = Math.max(6, Math.round(2 * gap)), tMax = L / 2 + ext / f;
+  const hitArr = new Map();
+  const H = t => { const k = Math.round(t); if (!hitArr.has(k)) hitArr.set(k, hit(k)); return hitArr.get(k); };
+  const dens = t => { let c = 0, n = 0; for (let u = t - W / 2; u <= t + W / 2; u++) { if (Math.abs(u) > tMax) continue; n++; if (H(u)) c++; } return n ? c / n : 0; };
+  const endAt = dir => {
+    const e0 = L / 2;
+    if (dens(dir * e0) >= 0.5) {
+      let last = e0;
+      for (let t = e0; t <= tMax; t += 1) { if (dens(dir * t) < 0.5) break; if (H(dir * t)) last = t; }
+      return dir * last;
+    }
+    for (let t = e0; t >= 0; t -= 1) if (dens(dir * t) >= 0.5) {
+      // walk forward to the last hit inside that dense stretch
+      let last = t;
+      for (let u = t; u <= e0; u += 1) { if (H(dir * u)) last = u; if (dens(dir * u) < 0.5) break; }
+      return e0 - last > gap ? dir * last : dir * e0;
+    }
+    return dir * e0;
+  };
+  const tA = endAt(-1), tB = endAt(1);
+  const P = t => toI([M[0] + ux * t - uy * br, M[1] + uy * t + ux * br]);
+  const pa = P(tA), pb = P(tB);
+  return { a: [r1(pa[0]), r1(pa[1])], b: [r1(pb[0]), r1(pb[1])], snapped: true, score: Math.round(clamp01(frac) * 1000) / 1000,
+    angle: r1(Math.atan2(pb[1] - pa[1], pb[0] - pa[0]) / DEG), length: r1(Math.hypot(pb[0] - pa[0], pb[1] - pa[1])) };
 }
 
 // ------------------------------------------------------------------ chaining

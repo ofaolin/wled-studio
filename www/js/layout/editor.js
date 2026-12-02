@@ -604,6 +604,8 @@ function onMove(e) {
     }
     case "lasso": d.pts.push(p); view.invalidate(); break;
     case "tbox": d.b = p; view.invalidate(); break;
+    case "tseg": if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 10) { clearTimeout(d.timer); d.kind = "tstroke"; d.b = p; view.invalidate(); } break;
+    case "tstroke": d.b = p; view.invalidate(); break;
     case "skip": {
       const hit = hitAnyBulb(p, tol(isTouch(e) ? 16 : 10));
       if (hit && !d.touched.has(hit.run.id + ":" + hit.k)) { d.touched.add(hit.run.id + ":" + hit.k); applySkip(hit, d.hide); }
@@ -635,6 +637,8 @@ function onUp(e) {
     case "box": finishBox(d); break;
     case "lasso": finishLasso(d, e); break;
     case "tbox": finishTraceBox(d, e); break;
+    case "tseg": clearTimeout(d.timer); if (!d.done) { toggleSeg(d.i); S.trace.focus = d.i; } break;
+    case "tstroke": finishStroke(d, e); break;
   }
   view.invalidate();
 }
@@ -881,7 +885,7 @@ function canTrace() {
 function beginTrace() {
   if (S.mode !== "design") setMode("design");
   if (S.draft) finishPath();
-  S.trace = { phase: "box", box: null, segs: [], detail: 0.5, token: 0, cid: null, start: null, total: null, hover: -1, plan: null, V: null };
+  S.trace = { phase: "box", box: null, segs: [], detail: 0.5, token: 0, cid: null, start: null, total: null, hover: -1, focus: -1, tap: null, snaps: [], uid: 0, plan: null, V: null };
   if (S.runId) select(null);
   renderTraceBar(); fitTraceView();
 }
@@ -893,6 +897,7 @@ function endTrace() {
   const bar = $("#traceBar"), hadFocus = bar.contains(document.activeElement);
   bar.hidden = true; bar.innerHTML = "";
   hideBusy();
+  clearTimeout(S.drag?.timer);
   view.canvas.style.cursor = "";
   if (hadFocus) view.canvas.focus({ preventScroll: true });
   view.invalidate();
@@ -909,8 +914,104 @@ function downTrace(e, p) {
   const T = S.trace;
   if (!T) return;
   if (T.phase === "busy") { view.startPan(e); return; }
-  if (T.phase === "pick") { const i = hitSeg(e); if (i >= 0) { toggleSeg(i); return; } }
+  if (T.phase === "pick") {
+    const x = hitDelete(e);
+    if (x >= 0) { deleteSeg(x); return; }
+    const i = hitSeg(e);
+    if (i >= 0) {
+      // tap toggles; press and hold (touch) deletes; dragging from it draws a stroke instead
+      const d = S.drag = { kind: "tseg", i, a: p, b: p, sx: e.clientX, sy: e.clientY, timer: 0, done: false };
+      if (isTouch(e)) d.timer = setTimeout(() => { if (S.drag === d) { d.done = true; S.drag = null; deleteSeg(i); navigator.vibrate?.(12); } }, 550);
+      return;
+    }
+    S.drag = { kind: "tstroke", a: p, b: p, sx: e.clientX, sy: e.clientY };
+    return;
+  }
   S.drag = { kind: "tbox", a: p, b: p, sx: e.clientX, sy: e.clientY };
+}
+/** Right-click a candidate: delete it. */
+function contextTrace(e) {
+  const T = S.trace;
+  if (!T || T.phase !== "pick") return;
+  const i = hitSeg(e);
+  if (i >= 0) deleteSeg(i);
+}
+/** A drag along an edge (or two taps) → snap to the photo's edge there → a selected candidate. */
+function finishStroke(d, e) {
+  const T = S.trace;
+  if (!T) return;
+  if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 12) {
+    // a tap on empty photo: first or second end of a two-tap edge
+    if (T.tap) { const a = T.tap; T.tap = null; snapStroke(a, d.a); }
+    else { T.tap = d.a; T.focus = -1; }
+    view.invalidate();
+    return;
+  }
+  T.tap = null;
+  snapStroke(d.a, d.b);
+}
+async function snapStroke(a, b) {
+  const T = S.trace, bg = S.layout?.background;
+  if (!T || !bg) return;
+  const pend = { a, b };
+  T.snaps.push(pend); view.invalidate();
+  try {
+    const V = (T.V ||= await vision());
+    const im = await traceImage(V, bg.src);
+    if (S.trace !== T) return;
+    T.pw = im.pw; T.ph = im.ph;
+    const pa = M.layoutToImage(bg, im.pw, im.ph, a), pb = M.layoutToImage(bg, im.pw, im.ph, b);
+    // search band ≈ 26 screen px around the stroke, in processing px
+    const band = M.clamp(26 / view.scale * im.pw / bg.w, 4, 120);
+    const r = await V.runVision("snapSegment", im.img, { a: pa, b: pb, band, detail: T.detail });
+    if (S.trace !== T) return;
+    T.segs.push({ id: `u${++T.uid}`, a: r.a, b: r.b, score: r.score ?? 1, kind: "roof", selected: true, user: true, snapped: !!r.snapped });
+    T.focus = T.segs.length - 1;
+    T.plan = null;
+    if (!r.snapped) toast("No clear edge there — added your line as drawn", { kind: "info" });
+  } catch (err) {
+    if (!superseded(err)) { console.warn("snap", err); toast("Couldn't add that edge.", { kind: "warn" }); }
+  } finally {
+    if (S.trace === T) { T.snaps.splice(T.snaps.indexOf(pend), 1); updateTraceBar(); view.invalidate(); }
+  }
+}
+function deleteSeg(i) {
+  const T = S.trace;
+  if (!T?.segs[i]) return;
+  T.segs.splice(i, 1);
+  T.hover = -1; T.focus = -1; T.plan = null;
+  updateTraceBar(); view.invalidate();
+}
+/** Screen position of the small × on the hovered (mouse) or last touched candidate. */
+function deleteBtnPos() {
+  const T = S.trace;
+  const i = T?.hover >= 0 ? T.hover : T?.focus;
+  const s = i >= 0 && T.segs[i];
+  if (!s) return null;
+  const [ax, ay] = segScreen(s.a), [bx, by] = segScreen(s.b);
+  const l = Math.hypot(bx - ax, by - ay) || 1;
+  let nx = -(by - ay) / l, ny = (bx - ax) / l;
+  if (ny > 0) { nx = -nx; ny = -ny; }
+  return { i, x: (ax + bx) / 2 + nx * 16 + (bx - ax) / l * 18, y: (ay + by) / 2 + ny * 16 + (by - ay) / l * 18 };
+}
+function hitDelete(e) {
+  const b = deleteBtnPos();
+  if (!b) return -1;
+  const r = view.canvas.getBoundingClientRect();
+  return Math.hypot(e.clientX - r.left - b.x, e.clientY - r.top - b.y) <= (isTouch(e) ? 16 : 10) ? b.i : -1;
+}
+/** Skip auto-detection: draw the edges by hand (drag along each, they snap). */
+async function manualTrace() {
+  const T = S.trace, bg = S.layout?.background;
+  if (!T || !bg) return;
+  try {
+    const V = (T.V ||= await vision());
+    const im = await traceImage(V, bg.src);
+    if (S.trace !== T) return;
+    T.pw = im.pw; T.ph = im.ph;
+  } catch (e) { console.warn("trace image", e); }
+  T.token++; T.phase = "pick"; T.error = null; T.plan = null;
+  hideBusy(); renderTraceBar(); fitTraceView(); view.invalidate();
 }
 function finishTraceBox(d, e) {
   const T = S.trace;
@@ -923,9 +1024,9 @@ function finishTraceBox(d, e) {
 function hoverTrace(e) {
   const T = S.trace;
   if (!T || T.phase !== "pick" || e.pointerType !== "mouse") return;
-  const i = hitSeg(e);
+  const x = hitDelete(e), i = x >= 0 ? x : hitSeg(e);
   if (i !== T.hover) { T.hover = i; view.invalidate(); }
-  view.canvas.style.cursor = i >= 0 ? "pointer" : "";
+  view.canvas.style.cursor = i >= 0 ? "pointer" : "crosshair";
 }
 const segScreen = p => view.toScreen(...M.imageToLayout(S.layout.background, S.trace.pw, S.trace.ph, p));
 function distToSeg(px, py, ax, ay, bx, by) {
@@ -987,7 +1088,9 @@ async function runTrace() {
     }
     const res = await V.runVision("traceRoofline", im.img, { box, detail: T.detail });
     if (!live()) return;
-    T.segs = (res?.segments || []).filter(s => s && Array.isArray(s.a) && Array.isArray(s.b)).map(s => ({ ...s, selected: s.selected !== false }));
+    const mine = T.segs.filter(s => s.user);   // edges drawn by hand survive a new search
+    T.segs = (res?.segments || []).filter(s => s && Array.isArray(s.a) && Array.isArray(s.b)).map(s => ({ ...s, selected: s.selected !== false })).concat(mine);
+    T.focus = -1; T.tap = null;
     T.phase = T.segs.length ? "pick" : "empty";
   } catch (e) {
     if (!live() || superseded(e)) return;
@@ -1069,6 +1172,7 @@ function renderTraceBar() {
     const acts = h("div", { class: "lp-trace-acts" });
     acts.append(btn(empty && !T.box ? "Try again" : "Use the whole photo", () => { T.box = null; runTrace(); }, empty ? "btn-subtle" : "btn-primary", { "data-trace": "whole" }));
     if (empty && T.detail < 1) acts.append(btn("More detail", () => setTraceDetail(T.detail + 0.2), "btn-subtle", { "data-trace": "more" }));
+    acts.append(btn("Draw edges", manualTrace, "btn-subtle", { "data-trace": "manual", title: "Drag along each roof edge yourself — it snaps to the photo" }));
     acts.append(cancel);
     bar.append(acts);
     return;
@@ -1084,7 +1188,11 @@ function renderTraceBar() {
   minus.onclick = () => setTraceDetail(T.detail - 0.1); plus.onclick = () => setTraceDetail(T.detail + 0.1);
   head.append(h("span", { class: "lp-trace-sel" }, all, none),
     h("span", { class: "lp-trace-detail", role: "group", "aria-label": "Detail" }, h("span", {}, "Detail"), minus, h("output", { class: "tnum", id: "traceDetail" }, String(Math.round(T.detail * 10))), plus));
+  const rebox = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": "Box the roof again", "data-tip": "New box", "data-trace": "rebox", html: icon("trace") });
+  rebox.onclick = () => { T.phase = "box"; T.tap = null; T.focus = -1; T.hover = -1; renderTraceBar(); view.invalidate(); };
+  head.append(rebox);
   bar.append(head);
+  bar.append(h("div", { class: "lp-trace-hint", id: "traceHint" }, `${isPhone() ? "Tap" : "Click"} edges to toggle · drag along a roof edge to add one`));
 
   const opts = h("div", { class: "lp-trace-opts" });
   const lab = (text, el) => { const id = el.id || (el.id = "t" + Math.random().toString(36).slice(2, 8)); return h("div", { class: "lp-trace-f" }, h("label", { for: id }, text), el); };
@@ -1147,7 +1255,7 @@ function updateTraceBar(fields = false) {
   bar.querySelector("#traceCount").innerHTML = `<b>${P.selected}</b> of ${T.segs.length} edge${T.segs.length === 1 ? "" : "s"}<span class="lp-hide-sm"> selected</span>`;
   bar.querySelector("#traceSum").innerHTML = P.chains.length
     ? `<b>${P.total}</b> LEDs · <b>${P.chains.length}</b> run${P.chains.length > 1 ? "s" : ""}<span class="lp-hide-sm"> · ${P.start}–${P.start + P.total - 1}</span>`
-    : `${isPhone() ? "Tap" : "Click"} the edges with lights`;
+    : "No edges selected yet";
   bar.querySelector("[data-trace=add]").disabled = !P.chains.length;
   const amount = bar.querySelector("[data-trace=amount]"), start = bar.querySelector("[data-trace=start]");
   const lbl = amount.closest(".lp-trace-f").querySelector("label");
@@ -1217,7 +1325,33 @@ function drawTrace(ctx, v) {
       ctx.beginPath(); line(hs);
       ctx.strokeStyle = hs.selected ? "#ffffff" : "#cfe2ff"; ctx.lineWidth = hs.selected ? 2 : 2.5; ctx.stroke();
       const [ax, ay] = segScreen(hs.a), [bx, by] = segScreen(hs.b);
-      tooltip(ctx, (ax + bx) / 2, Math.min(ay, by) - 14, `${isPhone() ? "Tap" : "Click"} to ${hs.selected ? "leave out" : "add"}`);
+      tooltip(ctx, (ax + bx) / 2, Math.max(ay, by) + 22, `${isPhone() ? "Tap" : "Click"} to ${hs.selected ? "leave out" : "add"} · ${isPhone() ? "hold" : "right-click"} to delete`);
+    }
+  }
+  if (T.phase === "pick") {
+    // the stroke being drawn and strokes waiting for their snap
+    const st = S.drag?.kind === "tstroke" ? S.drag : null;
+    const strokes = T.snaps.slice();
+    if (st && Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]) * sc > 4) strokes.push(st);
+    ctx.lineCap = "round";
+    for (const s of strokes) {
+      const [ax, ay] = v.toScreen(...s.a), [bx, by] = v.toScreen(...s.b);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+      ctx.strokeStyle = "#6aa8ff33"; ctx.lineWidth = 40; ctx.stroke();           // the search band
+      ctx.setLineDash([7, 5]); ctx.strokeStyle = "#ffffffe6"; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (st) { const [bx, by] = v.toScreen(...st.b); tooltip(ctx, bx, by - 22, "Release to snap to the edge"); }
+    if (T.tap) {
+      const [x, y] = v.toScreen(...T.tap);
+      handle(ctx, x, y, true, 5);
+      tooltip(ctx, x, y - 18, `${isPhone() ? "Tap" : "Click"} the edge's other end`);
+    }
+    const xb = deleteBtnPos();
+    if (xb && !st) {
+      ctx.beginPath(); ctx.arc(xb.x, xb.y, 9, 0, 6.2832);
+      ctx.fillStyle = "#1b1f27f2"; ctx.fill(); ctx.strokeStyle = "#ff8a80"; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(xb.x - 3.5, xb.y - 3.5); ctx.lineTo(xb.x + 3.5, xb.y + 3.5); ctx.moveTo(xb.x + 3.5, xb.y - 3.5); ctx.lineTo(xb.x - 3.5, xb.y + 3.5);
+      ctx.strokeStyle = "#ffd2cc"; ctx.lineWidth = 1.6; ctx.stroke();
     }
   }
   ctx.restore();
@@ -1969,7 +2103,7 @@ function renderHelp() {
     ["Tools", null],
     ...TOOLS.filter(t => t !== "|").map(t => [t.key.toUpperCase(), t.name]),
     ["Drawing", null],
-    ["Enter", "Finish the path / add the traced edges"], ["←  →  Space", "Trace roofline: pick edges"], ["Esc", "Cancel / deselect"], ["Backspace", "Remove last point while drawing"],
+    ["Enter", "Finish the path / add the traced edges"], ["←  →  Space", "Trace roofline: pick edges"], ["Delete", "Trace roofline: remove an edge"], ["Esc", "Cancel / deselect"], ["Backspace", "Remove last point while drawing"],
     ["Shift", "Snap angle (15°) / keep square"], ["Alt", "Don't snap to the grid"],
     ["Delete", "Delete the selected point or run"], ["Arrows", "Nudge (Shift: ×10)"], ["Ctrl D", "Duplicate run"],
     ["View", null],
@@ -2011,6 +2145,7 @@ function onKey(e) {
       view.invalidate(); return;
     }
     if (T.phase === "pick" && k === " " && T.hover >= 0) { e.preventDefault(); toggleSeg(T.hover); return; }
+    if (T.phase === "pick" && (k === "Delete" || k === "Backspace")) { const i = T.hover >= 0 ? T.hover : T.focus; if (i >= 0) { e.preventDefault(); deleteSeg(i); } return; }
   }
   if (k === "Escape") { if (S.drag) cancelGesture(); else if (S.sel.size) { S.sel.clear(); renderPanel(); } else select(null); view.invalidate(); return; }
   if (k === "Delete" || k === "Backspace") {
@@ -2100,7 +2235,7 @@ function wire() {
   c.addEventListener("pointercancel", () => cancelGesture());
   c.addEventListener("pointerleave", () => { if (!S.drag) { S.hover = null; S.hoverRun = -1; view.invalidate(); } });
   c.addEventListener("dblclick", e => { try { onDbl(e); } catch (err) { console.error(err); } });
-  c.addEventListener("contextmenu", e => e.preventDefault());
+  c.addEventListener("contextmenu", e => { e.preventDefault(); if (S.tool === "trace") contextTrace(e); });
   window.addEventListener("keydown", e => { try { onKey(e); } catch (err) { console.error(err); } });
   window.addEventListener("keyup", e => { lastKeyEvent = e; });
   // leaving

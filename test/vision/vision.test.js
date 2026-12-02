@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { edgeMap, wireframe, traceRoofline, chainSegments } from "../../www/js/layout/vision.js";
+import { edgeMap, wireframe, traceRoofline, chainSegments, snapSegment } from "../../www/js/layout/vision.js";
 import { makeHouse, STYLES } from "./synth.js";
 import { evaluate } from "./metrics.js";
 import { encodePNG, decodePNG } from "./png.js";
@@ -222,6 +222,79 @@ describe("chainSegments", () => {
   test("chains are listed left→right", () => {
     const out = chainSegments([{ a: [500, 0], b: [600, 0] }, { a: [300, 5], b: [200, 5] }, { a: [0, 9], b: [100, 9] }]);
     assert.deepEqual(out.map(c => c[0][0]), [0, 200, 500]);
+  });
+});
+
+describe("snapSegment", () => {
+  const angOf = l => Math.atan2(l[3] - l[1], l[2] - l[0]) * 180 / Math.PI;
+  const angDiff = (a, b) => { const d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+  const perp = (p, l) => { const dx = l[2] - l[0], dy = l[3] - l[1]; return Math.abs((p[0] - l[0]) * dy - (p[1] - l[1]) * dx) / Math.hypot(dx, dy); };
+  const close = (r, g) => r.snapped && angDiff(r.angle, angOf(g)) <= 2 && perp(r.a, g) <= 3 && perp(r.b, g) <= 3;
+  let seed = 11;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+  const stroke = (g, j, t0 = 0.15, t1 = 0.85) => [
+    [g[0] + (g[2] - g[0]) * t0 + rnd() * 2 * j, g[1] + (g[3] - g[1]) * t0 + rnd() * 2 * j],
+    [g[0] + (g[2] - g[0]) * t1 + rnd() * 2 * j, g[1] + (g[3] - g[1]) * t1 + rnd() * 2 * j]];
+  test("noisy strokes near roof edges snap within 3 px / 2°", () => {
+    let ok = 0, n = 0;
+    const bad = [];
+    for (const style of ["front-gable", "side-gable", "hip", "garage"]) for (const sd of [1, 2, 3]) {
+      const { img, roof } = makeHouse(style, { seed: sd });
+      for (const g of roof) {
+        if (Math.hypot(g[2] - g[0], g[3] - g[1]) < 80) continue;
+        const [a, b] = stroke(g, 6);
+        const r = snapSegment(img, a, b);
+        n++; if (close(r, g)) ok++; else bad.push(`${style}/${sd}`);
+      }
+    }
+    assert.ok(ok / n >= 0.85, `${ok}/${n} snapped (misses: ${bad.join(", ")})`);
+  });
+  test("a roof edge half hidden by foliage still snaps", () => {
+    const { img, roof } = makeHouse("side-gable", { seed: 1 });
+    const g = roof[0]; // ridge, sky above
+    const w = img.width, d = img.data;
+    let s2 = 3;
+    const r2 = () => (s2 = (s2 * 48271) % 2147483647) / 2147483647;
+    // leafy blobs over 45% of the ridge's length, ±30 px around it
+    const xa = g[0] + (g[2] - g[0]) * 0.3, xb = g[0] + (g[2] - g[0]) * 0.75;
+    for (let k = 0; k < 900; k++) {
+      const cx = xa + r2() * (xb - xa), cy = g[1] + (r2() - 0.5) * 60, rr = 3 + r2() * 8, v = r2();
+      for (let y = Math.floor(cy - rr); y <= cy + rr; y++) for (let x = Math.floor(cx - rr); x <= cx + rr; x++) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 > rr * rr) continue;
+        const i = (y * w + x) * 4; d[i] = 30 + v * 40; d[i + 1] = 70 + v * 70; d[i + 2] = 25 + v * 25;
+      }
+    }
+    const [a, b] = stroke(g, 5, 0.1, 0.9);
+    const r = snapSegment(img, a, b);
+    assert.ok(close(r, g), JSON.stringify({ r, g }));
+  });
+  test("extends to the edge's real ends and trims overshoot", () => {
+    const { img, roof } = makeHouse("hip", { seed: 2 });
+    const eave = roof[1];
+    const r = snapSegment(img, ...stroke(eave, 3, 0.3, 0.7));
+    assert.ok(close(r, eave));
+    const L = Math.hypot(eave[2] - eave[0], eave[3] - eave[1]);
+    assert.ok(r.length > 0.85 * L && r.length < 1.15 * L, `length ${r.length} vs ${L}`);
+    // overshooting both ends by 20% → trimmed back near the corners
+    const o = snapSegment(img, ...stroke(eave, 3, -0.2, 1.2));
+    assert.ok(o.length < 1.15 * L, `overshoot length ${o.length} vs ${L}`);
+  });
+  test("no edge → the stroke as drawn", () => {
+    const img = blank(400, 300, [140, 150, 160, 255]);
+    const r = snapSegment(img, [20, 30], [300, 200]);
+    assert.equal(r.snapped, false);
+    assert.deepEqual([r.a, r.b], [[20, 30], [300, 200]]);
+    // an edge far outside the band is ignored too
+    const { img: h2, roof } = makeHouse("side-gable", { seed: 1 });
+    const g = roof[0], off = 120;
+    const r2 = snapSegment(h2, [g[0] + 40, g[1] - off], [g[2] - 40, g[1] - off], { band: 20 });
+    assert.ok(!r2.snapped || Math.abs(r2.a[1] - (g[1] - off)) <= 20);
+  });
+  test("bad input", () => {
+    assert.throws(() => snapSegment(house.img, [1, 2], [NaN, 3]), TypeError);
+    assert.throws(() => snapSegment(null, [1, 2], [3, 4]), TypeError);
+    const r = snapSegment(house.img, [10, 10], [11, 11]);
+    assert.equal(r.snapped, false);
   });
 });
 

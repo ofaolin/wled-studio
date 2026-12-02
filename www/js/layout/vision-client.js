@@ -7,29 +7,33 @@
 //       downscaled so its longest side ≤ maxSize. `scale` = original px per
 //       processing px (≥ 1); width/height = original size.
 //   runVision(op, img, opts) → result of vision[op](img, opts)
-//       op: "wireframe" | "traceRoofline" | "edgeMap". Coordinates in the result
+//       op: "wireframe" | "traceRoofline" | "edgeMap" | "snapSegment" (opts.a, opts.b
+//       = the stroke). Coordinates in the result
 //       (traceRoofline segments/skyline) are in `img` (processing) pixels:
 //       multiply by `scale` for original-image px, or map straight to layout
 //       coords with bg.x + px * bg.w / img.width.
 //       Each call gets a fresh token; a newer call for the same op supersedes an
 //       older pending one, which rejects with an Error whose name is "AbortError"
 //       (check `e.name === "AbortError"` and ignore). The superseded worker is
-//       terminated so stale work stops immediately.
+//       terminated so stale work stops immediately. "snapSegment" calls are never
+//       superseded: each one answers, in order.
 //       The input pixels are sent to each op's worker once per image (cached by
 //       object identity), so repeated calls with the same `img` (e.g. a detail
 //       slider) don't resend them; pass opts.transfer = true to transfer the
 //       buffer instead of copying (detaches `img.data`). Result buffers are
 //       transferred back, never copied.
 //   wireframeDataUrl(src, { detail, color, alpha, glow, maxSize = 1600 }) → "data:image/png;base64,…"
+//   snapSegment(img, a, b, { band, detail, angTol }) → runVision("snapSegment", …)
 //   chainSegments (re-exported from vision.js)
 import * as V from "./vision.js";
 
 export { chainSegments } from "./vision.js";
 
-const OPS = ["wireframe", "traceRoofline", "edgeMap"];
+const OPS = ["wireframe", "traceRoofline", "edgeMap", "snapSegment"];
+const QUEUED = new Set(["snapSegment"]);   // every call answers (strokes must not get lost); others supersede
 const WORKER_URL = new URL("./vision-worker.js", import.meta.url);
 let workersBroken = typeof Worker === "undefined";
-const slots = new Map(); // op → { worker, imgKey, pending: { id, resolve, reject } | null }
+const slots = new Map(); // op → { worker, imgKey, pending: Map(id → { resolve, reject, fallback }), everReplied }
 const imgKeys = new WeakMap();
 let nextKey = 1, nextId = 1;
 const latest = new Map(); // op → newest token
@@ -48,24 +52,25 @@ function keyOf(img) {
 
 function slotFor(op) {
   let s = slots.get(op);
-  if (s && s.worker) return s;
+  if (s) return s;
   const worker = new Worker(WORKER_URL, { type: "module" });
-  s = { worker, imgKey: null, pending: null };
+  s = { worker, imgKey: null, pending: new Map(), everReplied: false };
   worker.onmessage = e => {
     const { id, ok, result, error } = e.data || {};
-    const p = s.pending;
-    if (!p || p.id !== id) return; // stale
-    s.pending = null;
+    const p = s.pending.get(id);
+    if (!p) return; // stale
+    s.pending.delete(id);
+    s.everReplied = true;
     if (ok) p.resolve(result); else p.reject(new Error(error));
   };
   worker.onerror = e => {
     // module workers unsupported, script failed to load, or a crash: fall back for this and future calls
     e.preventDefault?.();
-    const p = s.pending;
-    s.pending = null;
+    const ps = [...s.pending.values()];
+    s.pending.clear();
     killSlot(op);
     if (!s.everReplied) workersBroken = true;
-    if (p) p.fallback();
+    for (const p of ps) p.fallback();
   };
   slots.set(op, s);
   return s;
@@ -78,11 +83,16 @@ function killSlot(op) {
   slots.delete(op);
 }
 
+function local(op, img, o) {
+  return op === "snapSegment" ? V.snapSegment(img, o.a, o.b, o) : V[op](img, o);
+}
+
 async function runLocal(op, img, opts, token) {
   await new Promise(r => setTimeout(r, 0)); // let a newer call supersede before blocking
-  if (latest.get(op) !== token) throw abortError();
-  const r = V[op](img, opts);
-  if (latest.get(op) !== token) throw abortError();
+  const stale = () => !QUEUED.has(op) && latest.get(op) !== token;
+  if (stale()) throw abortError();
+  const r = local(op, img, opts);
+  if (stale()) throw abortError();
   return r;
 }
 
@@ -93,30 +103,38 @@ export async function runVision(op, img, opts = {}) {
   latest.set(op, token);
   // supersede: reject the pending call for this op and stop its worker
   const old = slots.get(op);
-  if (old && old.pending) { const p = old.pending; old.pending = null; killSlot(op); p.reject(abortError()); }
+  if (old && old.pending.size && !QUEUED.has(op)) {
+    const ps = [...old.pending.values()];
+    old.pending.clear(); killSlot(op);
+    for (const p of ps) p.reject(abortError());
+  }
   const { transfer = false, ...o } = opts || {};
   if (workersBroken) return runLocal(op, img, o, token);
   let s;
   try { s = slotFor(op); } catch { workersBroken = true; return runLocal(op, img, o, token); }
   return new Promise((resolve, reject) => {
-    s.pending = {
-      id: token,
-      resolve: r => { s.everReplied = true; latest.get(op) === token ? resolve(r) : reject(abortError()); },
-      reject: e => { s.everReplied = true; reject(e); },
+    s.pending.set(token, {
+      resolve: r => (QUEUED.has(op) || latest.get(op) === token ? resolve(r) : reject(abortError())),
+      reject,
       fallback: () => runLocal(op, img, o, token).then(resolve, reject),
-    };
+    });
     const key = keyOf(img);
     const msg = { id: token, op, opts: o, imgKey: key, img: null };
     const xfer = [];
     if (s.imgKey !== key) {
-      if (transfer) { msg.img = { width: img.width, height: img.height, data: img.data }; xfer.push(img.data.buffer); }
+      if (transfer) msg.img = { width: img.width, height: img.height, data: img.data };
       else msg.img = { width: img.width, height: img.height, data: new Uint8ClampedArray(img.data) };
-      if (!transfer) xfer.push(msg.img.data.buffer); // the copy is ours: move it, don't clone it again
+      xfer.push(msg.img.data.buffer); // our copy (or the caller's buffer when transfer is asked): move it, don't clone it again
       s.imgKey = key;
     }
     try { s.worker.postMessage(msg, xfer); }
-    catch (e) { s.pending = null; killSlot(op); workersBroken = true; runLocal(op, img, o, token).then(resolve, reject); }
+    catch { s.pending.delete(token); killSlot(op); workersBroken = true; runLocal(op, img, o, token).then(resolve, reject); }
   });
+}
+
+/** Snap a rough stroke (processing px) to the nearest straight edge; see vision.snapSegment. Never superseded. */
+export function snapSegment(img, a, b, opts = {}) {
+  return runVision("snapSegment", img, { ...opts, a, b });
 }
 
 async function decodeSource(src) {
