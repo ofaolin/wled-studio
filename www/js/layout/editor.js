@@ -843,7 +843,25 @@ function setTab(tab) {
   renderPanel();
 }
 function renderAll() { renderLayoutSelect(); renderPanel(); renderUndo(); renderEmpty(); renderHint(); renderModebar(); }
+// The panel is rebuilt on every change (including each keystroke in a field),
+// so keep the field being typed in focused, with its cursor where it was.
+// Otherwise the rest of the typing goes to the page and triggers tool
+// shortcuts (Backspace would delete the run).
 function renderPanel() {
+  const a = document.activeElement, fkey = a?.dataset?.fkey, panel = a?.closest?.(".lp-panel");
+  let sel = null; try { sel = fkey && panel ? [a.selectionStart, a.selectionEnd, a.selectionDirection] : null; } catch {}
+  renderPanelNow();
+  if (!fkey || !panel) return;
+  // put the very element back in place of its fresh copy: it keeps its
+  // value, cursor and selection (number fields can't have them set by script)
+  const el = document.querySelector(`[data-fkey="${CSS.escape(fkey)}"]`);
+  if (!el || el === a) return;
+  a.id = el.id;                         // the new label points at this id
+  el.replaceWith(a);
+  a.focus({ preventScroll: true });
+  if (sel && sel[0] != null) try { a.setSelectionRange(sel[0], sel[1], sel[2]); } catch {}
+}
+function renderPanelNow() {
   if (!S.layout) { $("#runList").innerHTML = ""; $("#runProps").innerHTML = ""; $("#sectionsPane").innerHTML = ""; $("#layoutPane").innerHTML = ""; return; }
   const sc = S.layout.sections.length; $("#secCount").textContent = sc || ""; $("#secCount").hidden = !sc;
   if (S.prefs.tab === "runs") { renderRunList(); renderRunProps(); }
@@ -881,6 +899,7 @@ function renderEmpty() {
 
 function field(label, input, hint) {
   const id = input.id || (input.id = "f" + Math.random().toString(36).slice(2, 8));
+  if (input.matches?.("input, textarea, select") && !input.dataset.fkey) input.dataset.fkey = "field:" + (S.prefs.tab || "") + ":" + (S.runId || "") + ":" + label;
   const f = h("div", { class: "field" }, h("label", { class: "field-label", for: id }, label), input);
   if (hint) f.append(h("div", { class: "field-hint" }, hint));
   return f;

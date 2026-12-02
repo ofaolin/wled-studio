@@ -61,6 +61,34 @@ test("edit: rename and LED count autosave; reload shows the saved layout", async
   await expect(page.locator("#layoutSel")).toContainText("E2E House (edited)");
 });
 
+test("typing a run's name key by key doesn't trigger tool shortcuts", async ({ page, stack }) => {
+  await page.goto("/layout.html");
+  await ready(page);
+  await page.waitForFunction(() => window.__layoutEditor.S.layout?.runs.length === 1);
+  await page.locator("#tab-runs").click();
+  await page.locator("#runList .lp-run").first().click();
+  const name = page.locator("#runProps input[type=text]").first();
+  await name.click();
+  await name.press("ControlOrMeta+a");
+  // letters that are tool shortcuts (v, l, r, o, g, b, m…), and Backspace, which deletes a selected run
+  await name.pressSequentially("Lower roofx", { delay: 20 });
+  await name.press("Backspace");
+  await name.pressSequentially(" gable", { delay: 20 });
+  // count field too: digits typed one at a time
+  const count = page.locator("#runProps input[type=number]").nth(1);
+  await count.click(); await count.press("ControlOrMeta+a");
+  await count.pressSequentially("250", { delay: 20 });
+  await expect(name).toBeFocused({ timeout: 1000 }).catch(() => {});
+  const st = await E(page, () => { const { S } = window.__layoutEditor; return { runs: S.layout.runs.length, name: S.layout.runs[0].name, count: S.layout.runs[0].count, tool: S.tool }; });
+  expect(st).toEqual({ runs: 1, name: "Lower roof gable", count: 250, tool: "select" });
+  await saved(page);
+  const id = (await stack.api("GET", "/api/layouts")).layouts[0].id;
+  expect((await stack.api("GET", `/api/layouts/${id}`)).runs[0]).toMatchObject({ name: "Lower roof gable", count: 250 });
+  // put the count back for the tests that follow
+  await E(page, () => { const { S, commit, M } = window.__layoutEditor; commit(M.updateRun(S.layout, S.layout.runs[0].id, { count: 300 })); });
+  await saved(page);
+});
+
 test("sections become WLED segments on the controller", async ({ page, stack }) => {
   await page.goto("/layout.html");
   await ready(page);
