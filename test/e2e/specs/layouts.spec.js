@@ -130,6 +130,34 @@ test("identify: one bulb lights on the controller, the lights come back after", 
   await until(async () => JSON.stringify((await stack.emuState("roof")).state.seg.filter(s => s.stop > s.start).map(s => [s.start, s.stop])) === JSON.stringify(before), { message: "segments restored" });
 });
 
+test("identify a run or section: lit white, first and last LEDs blink red, then restored", async ({ page, stack }) => {
+  await page.goto("/layout.html");
+  await ready(page);
+  await page.waitForFunction(() => window.__layoutEditor.view.geom?.n === 300);
+  const segsNow = async () => (await stack.emuState("roof")).state.seg.filter(s => s.stop > s.start);
+  const shape = s => s.map(x => [x.start, x.stop, x.fx, x.col?.[0]?.slice(0, 3).join(",")]);
+  const before = JSON.stringify((await segsNow()).map(s => [s.start, s.stop]));
+  const restored = () => until(async () => JSON.stringify((await segsNow()).map(s => [s.start, s.stop])) === before, { message: "segments restored" });
+  // run
+  await page.locator("#tab-runs").click();
+  await page.locator("#runList .lp-run").first().click();
+  const runBtn = page.locator("#runProps button", { hasText: "Identify" });
+  await expect(runBtn).toHaveAttribute("data-tip", /first and last LEDs flash red/);
+  await runBtn.click();
+  await until(async () => JSON.stringify(shape(await segsNow())) === JSON.stringify([[0, 300, 0, "255,255,255"], [0, 1, 1, "255,0,0"], [299, 300, 1, "255,0,0"]]), { message: "run lit white with blinking ends" });
+  await expect(page.locator("#runProps button", { hasText: "Stop identifying" })).toHaveAttribute("aria-pressed", "true");
+  await page.locator("#runProps button", { hasText: "Stop identifying" }).click();
+  await restored();
+  // section with two ranges (0-49, 100-149 from the sections test)
+  await page.locator("#tab-sections").click();
+  const sec = page.locator("#sectionsPane .lp-sec").nth(0);
+  await sec.locator('button[aria-label^="Identify"]').click();
+  await until(async () => JSON.stringify(shape(await segsNow())) === JSON.stringify([[0, 50, 0, "255,255,255"], [100, 150, 0, "255,255,255"], [0, 1, 1, "255,0,0"], [149, 150, 1, "255,0,0"]]), { message: "section lit white with blinking ends" });
+  await page.locator("#stage, canvas").first().click({ position: { x: 5, y: 5 } }).catch(() => {});
+  await page.keyboard.press("Escape");
+  await restored();
+});
+
 test("live mode shows the controller's frames on the drawing", async ({ page, stack }) => {
   // (layout.html?mode=live is ignored: openLayout() rewrites the URL before boot() reads ?mode — reported)
   await page.goto("/layout.html");

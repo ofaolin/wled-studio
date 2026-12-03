@@ -18,7 +18,7 @@
    Toasts      .toast-region > .toast[data-kind]  (created by ui.js)
    Empty       .empty (.empty-art .empty-title .empty-text .empty-actions)
    Skeleton    .skeleton (+ .sk-line .sk-block .sk-circle)
-   Tooltips    [data-tip]="text" (+ data-tip-pos="bottom")
+   Tooltips    [data-tip]="text" (+ data-tip-pos="bottom"|"left"|"start", data-tip-wrap for long text)
    Forms       .field (.field-label .field-hint .field-error) .form-grid .form-row .fieldset
    Callouts    .callout (+ .callout-warn .callout-bad .callout-good)
    Misc        .kbd .divider .menu .menu-item .spinner .led-strip .swatch .progress
@@ -362,7 +362,10 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
     box-shadow: 0 4px 16px #0009; animation: tip-in var(--t-fast) var(--ease) .35s both;
   }
   [data-tip][data-tip-pos=bottom]:hover::after, [data-tip][data-tip-pos=bottom]:focus-visible::after { bottom: auto; top: calc(100% + 8px); }
-  [data-tip][data-tip-pos=left]:hover::after { left: auto; right: 0; transform: none; }
+  [data-tip][data-tip-pos=left]:hover::after, [data-tip][data-tip-pos=left]:focus-visible::after { left: auto; right: 0; transform: none; }
+  [data-tip][data-tip-pos=start]:hover::after, [data-tip][data-tip-pos=start]:focus-visible::after { left: 0; transform: none; }
+  /* long tips wrap instead of running off the screen */
+  [data-tip][data-tip-wrap]:hover::after, [data-tip][data-tip-wrap]:focus-visible::after { white-space: normal; width: max-content; max-width: 260px; text-align: left; }
 }
 @keyframes tip-in { from { opacity: 0; } }
 

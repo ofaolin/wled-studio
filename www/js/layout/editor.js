@@ -755,6 +755,16 @@ function drawOverlay(ctx, v) {
     }
     ctx.stroke();
   }
+  // identify a run/section: mark its first and last LED
+  if (S.ident?.key) {
+    const marks = [[S.ident.first, "first"], ...(S.ident.last !== S.ident.first ? [[S.ident.last, "last"]] : [])];
+    for (const [led, word] of marks) for (const [x0, y0] of M.ledPositions(L, S.ident.cid, led, geom())) {
+      const [x, y] = T(x0, y0);
+      ctx.strokeStyle = "#ff4d5e"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 11, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "#0b0e14e6"; ctx.font = "600 11px system-ui"; const t = `${word} · LED ${led}`, w = ctx.measureText(t).width + 12;
+      ctx.fillRect(x - w / 2, y - 36, w, 18); ctx.fillStyle = "#ff8a96"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(t, x, y - 27);
+    }
+  }
   // identify target
   if (S.ident?.led != null) {
     for (const [x0, y0] of M.ledPositions(L, S.ident.cid, S.ident.led, geom())) {
@@ -1570,11 +1580,16 @@ function renderRunProps() {
   box.append(h("div", { class: "lp-divider" }));
   const acts = h("div", { class: "lp-actions" });
   const mk = (label, fn, cls = "btn-subtle") => { const b = h("button", { class: `btn btn-sm ${cls}`, type: "button" }, label); b.onclick = fn; acts.append(b); };
+  const ik = "run:" + r.id, ion = identOn(ik);
+  const ib = h("button", { class: `btn btn-sm ${ion ? "btn-primary" : "btn-subtle"}`, type: "button", "aria-pressed": String(ion), "data-tip": ion ? "Restore the lights" : IDENT_TIP, "data-tip-pos": "start", "data-tip-wrap": "", html: `${icon("identify")} ${ion ? "Stop identifying" : "Identify"}` });
+  ib.disabled = !r.count || !r.controllerId;
+  ib.onclick = () => identifyRanges(r.controllerId, [[r.start, r.start + r.count]], ik, r.name);
+  acts.append(ib);
   mk("Duplicate", () => { const d = M.duplicateRun(S.layout, r.id, 24, 24); commit(d.layout); select(d.run.id); });
   mk("↑", () => commit(M.moveRunOrder(S.layout, r.id, -1)));
   mk("↓", () => commit(M.moveRunOrder(S.layout, r.id, 1)));
   mk("Delete", () => deleteRun(r.id), "btn-danger");
-  acts.children[1].setAttribute("aria-label", "Move up"); acts.children[2].setAttribute("aria-label", "Move down");
+  acts.children[2].setAttribute("aria-label", "Move up"); acts.children[3].setAttribute("aria-label", "Move down");
   box.append(acts);
 }
 function deleteRun(id) {
@@ -1672,7 +1687,11 @@ function sectionCard(s) {
   showB.onclick = () => { S.sel = new Set(M.sectionBulbs(geom(), s)); renderPanel(); view.invalidate(); };
   const del = h("button", { class: "icon-btn icon-btn-sm ghost", type: "button", "aria-label": `Delete ${s.name}`, html: icon("trash") });
   del.onclick = () => { commit(M.removeSection(S.layout, s.id)); toast(`Deleted “${s.name}”`, { action: { label: "Undo", onClick: undo } }); };
-  card.append(h("div", { class: "lp-sec-head" }, col, name, showB, del));
+  const sk = "sec:" + s.id, son = identOn(sk);
+  const idB = h("button", { class: `icon-btn icon-btn-sm ${son ? "on" : "ghost"}`, type: "button", "aria-pressed": String(son), "aria-label": son ? `Stop identifying ${s.name}` : `Identify ${s.name} on the lights`, "data-tip": son ? "Restore the lights" : IDENT_TIP, "data-tip-pos": "left", "data-tip-wrap": "", html: icon("identify") });
+  idB.disabled = !s.controllerId || !s.ranges.length;
+  idB.onclick = () => identifyRanges(s.controllerId, s.ranges, sk, s.name);
+  card.append(h("div", { class: "lp-sec-head" }, col, name, idB, showB, del));
   const rng = h("input", { class: "input input-sm tnum", type: "text", value: M.formatRanges(s.ranges), placeholder: "e.g. 0-49, 60-79", "aria-label": "LED ranges", "data-ranges": "" });
   rng.addEventListener("change", () => {
     try { up({ ranges: M.parseRanges(rng.value) }); rng.removeAttribute("aria-invalid"); }
@@ -2068,28 +2087,64 @@ async function identify(cid, led) {
       const snapshot = await api(`/c/${encodeURIComponent(cid)}/json/state`, { timeout: 8000 });
       S.ident = { cid, snapshot, led: null };
     }
-    const n = S.ident.snapshot?.seg?.length || 1;
+    const n = Math.max(S.ident.snapshot?.seg?.length || 1, S.ident.used || 0);
     const seg = [{ id: 0, start: led, stop: led + 1, grp: 1, spc: 0, of: 0, on: true, frz: false, bri: 255, fx: 0, col: [[255, 255, 255], [0, 0, 0], [0, 0, 0]] }];
     for (let id = 1; id < n; id++) seg.push({ id, stop: 0 });
     await api(`/c/${encodeURIComponent(cid)}/json/state`, { method: "POST", body: { on: true, bri: Math.max(S.ident.snapshot?.bri || 0, 128), transition: 0, seg } });
-    S.ident.led = led;
-    view.invalidate();
+    S.ident.led = led; S.ident.used = n; S.ident.key = null;
+    view.invalidate(); renderPanel();
     renderHint(`Lit LED <b>${led}</b> on ${esc(ctrlName(cid))}. Click another bulb, or pick another tool to restore the lights.`);
     clearTimeout(S.identTimer); S.identTimer = setTimeout(endIdentify, 120000);
   } catch (e) {
     toast(`Couldn't reach ${ctrlName(cid)}: ${e.message}`, { kind: "error" });
   }
 }
+// A whole run or section: everything else goes dark, its LEDs light white and
+// its first and last LEDs blink red (WLED's Blink effect, so the controller
+// flashes them itself). Calling it again for the same target restores.
+const identOn = key => S.ident?.key === key;
+async function identifyRanges(cid, ranges, key, label) {
+  if (identOn(key)) { await endIdentify(); return; }
+  if (!cid) { toast("Choose a controller for it first", { kind: "warn" }); return; }
+  const rs = (ranges || []).map(([a, b]) => [Math.max(0, a | 0), b | 0]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  if (!rs.length) { toast("It has no LEDs to light", { kind: "warn" }); return; }
+  try {
+    if (!S.ident || S.ident.cid !== cid) {
+      await endIdentify();
+      const snapshot = await api(`/c/${encodeURIComponent(cid)}/json/state`, { timeout: 8000 });
+      S.ident = { cid, snapshot, led: null };
+    }
+    const first = rs[0][0], last = rs[rs.length - 1][1] - 1;
+    const maxseg = S.status?.[cid]?.info?.leds?.maxseg || 32;
+    const base = { grp: 1, spc: 0, of: 0, on: true, frz: false, bri: 255, rev: false, mi: false };
+    const seg = rs.slice(0, Math.max(1, maxseg - 2)).map(([a, b], k) => ({ ...base, id: k, start: a, stop: b, fx: 0, col: [[255, 255, 255], [0, 0, 0], [0, 0, 0]] }));
+    const blink = led => ({ ...base, id: seg.length, start: led, stop: led + 1, fx: 1, sx: 200, ix: 128, col: [[255, 0, 0], [0, 0, 0], [0, 0, 0]] });
+    seg.push(blink(first)); if (last !== first) seg.push(blink(last));
+    const used = Math.max(S.ident.snapshot?.seg?.length || 1, S.ident.used || 0);
+    for (let id = seg.length; id < used; id++) seg.push({ id, stop: 0 });
+    await api(`/c/${encodeURIComponent(cid)}/json/state`, { method: "POST", body: { on: true, bri: Math.max(S.ident.snapshot?.bri || 0, 128), transition: 0, seg } });
+    Object.assign(S.ident, { key, led: null, first, last, used: Math.max(used, seg.length) });
+    if (rs.length > maxseg - 2) toast(`Only the first ${maxseg - 2} of its ranges fit in this controller's segments`, { kind: "warn" });
+    renderHint(`Showing <b>${esc(label)}</b> on ${esc(ctrlName(cid))}: lit white, first and last LEDs (${first} and ${last}) flashing red. Press Esc or Identify again to restore the lights.`);
+    clearTimeout(S.identTimer); S.identTimer = setTimeout(endIdentify, 120000);
+    renderPanel(); view.invalidate();
+  } catch (e) {
+    toast(`Couldn't reach ${ctrlName(cid)}: ${e.message}`, { kind: "error" });
+  }
+}
+const IDENT_TIP = "Find it on the real lights: everything else goes dark, it lights white and its first and last LEDs flash red. Click again or press Esc to restore";
 async function endIdentify() {
   const id = S.ident; S.ident = null; clearTimeout(S.identTimer);
   if (!id?.snapshot) return;
   view?.invalidate();
+  if (id.key) { renderPanel(); renderHint(); }
   const sn = id.snapshot, cur = (sn.seg || []).length;
   try {
     const seg = (sn.seg || []).map(s => ({ ...s }));
     // delete the identify segment if the controller had none before (shouldn't happen) – and keep ids
     const body = { on: sn.on, bri: sn.bri, transition: 0, seg };
     if (!cur) body.seg = [{ id: 0, start: 0, stop: ledCountOf(id.cid) || 1 }];
+    for (let k = Math.max(cur, 1); k < (id.used || 0); k++) body.seg.push({ id: k, stop: 0 });   // segments identify added
     await api(`/c/${encodeURIComponent(id.cid)}/json/state`, { method: "POST", body });
     if (sn.pl >= 0 && sn.pl != null) await api(`/c/${encodeURIComponent(id.cid)}/json/state`, { method: "POST", body: { ps: sn.pl } });
   } catch (e) { toast(`Couldn't restore ${ctrlName(id.cid)}: ${e.message}`, { kind: "warn" }); }
@@ -2147,6 +2202,7 @@ function onKey(e) {
     if (T.phase === "pick" && k === " " && T.hover >= 0) { e.preventDefault(); toggleSeg(T.hover); return; }
     if (T.phase === "pick" && (k === "Delete" || k === "Backspace")) { const i = T.hover >= 0 ? T.hover : T.focus; if (i >= 0) { e.preventDefault(); deleteSeg(i); } return; }
   }
+  if (k === "Escape" && S.ident?.key && !S.drag) { endIdentify(); return; }
   if (k === "Escape") { if (S.drag) cancelGesture(); else if (S.sel.size) { S.sel.clear(); renderPanel(); } else select(null); view.invalidate(); return; }
   if (k === "Delete" || k === "Backspace") {
     const r = selRun(); if (!r) return;
