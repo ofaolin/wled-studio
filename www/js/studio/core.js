@@ -248,7 +248,7 @@ function colorMode(fx) {
   if (cols.replace(/,/g, "").trim()) return "yours";
   return palp ? "palette" : "fixed";
 }
-const MODE_TAG = { palette: "🎨", fixed: "🔒" };   // symbols in the effect picker (tooltips explain)
+const MODE_TAG = { fixed: "🔒" };   // effect picker marker for effects that ignore your colors (tooltip explains)
 // The colors built-in-color effects actually use (from WLED's effect code):
 // most cycle through every hue; a few use fire or aurora colors.
 const RAINBOW_CSS = "linear-gradient(90deg,#f00,#ff8000,#ff0,#0f0,#0ff,#00f,#8000ff,#f0f,#f00)";

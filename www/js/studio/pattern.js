@@ -203,7 +203,7 @@ let patFx = 0;
 function setPatFx(id) {
   patFx = id; $("#peffbtn").textContent = fxName(id) + " ▾";
   const m = colorMode(id), el = $("#pefftag");
-  el.textContent = m === "palette" ? "brings its own colors: the pattern's layers will use your colors through a “* Color” palette" : m === "fixed" ? "built-in colors: your pattern colors won't show" : "";
+  el.textContent = m === "fixed" ? "🔒 uses its own colors: your pattern colors won't show" : "";
   el.className = "cnote" + (m === "fixed" ? " fixed" : "");
 }
 $("#peffbtn").onclick = () => openFx("pattern");

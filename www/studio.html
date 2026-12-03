@@ -56,7 +56,7 @@
   <!-- embedded layout view ("Your build" on the drawn shape); filled by www/js/layout/ via window.studioBuild -->
   <div id="studio-layout" class="studio-layout" data-layout-view hidden></div>
   <div class="vhead" style="margin-top:10px" title="Your draft. It only reaches the lights when you press Send to lights">Your build <span class="note">Drag across a layer's row to move it; click the bar to pick a layer.</span>
-    <span class="grow"></span><span id="prevnote" class="note" hidden></span><button id="prevstop" class="mini on" hidden title="Stop the preview and show your build again">■ Stop preview</button><label class="note inl" title="Play your build's effects here in the browser. It's an approximation: the real lights may move a little differently"><input type="checkbox" id="anim"> <span class="lg">Animate effects (approximate)</span><span class="sh">Animate</span></label></div>
+    <span class="grow"></span><span id="prevnote" class="note" hidden></span><button id="prevstop" class="mini on" hidden title="Stop the preview and show your build again">■ Stop preview</button><label class="note inl" title="Play your build's effects here, using WLED's own effect code"><input type="checkbox" id="anim"> <span class="lg">Animate effects</span><span class="sh">Animate</span></label></div>
   <canvas id="cvBuild" title="Top bar: your build. Rows below: one per layer. Drag across a row to set which LEDs that layer covers; click the top bar to select the layer that owns an LED"></canvas>
   <div class="sendbar">
     <button id="gocart" class="primary" title="Review your draft build and send it to the lights"><span id="gocartlbl">Review &amp; send</span></button>
@@ -270,19 +270,18 @@
   <div class="dlghead"><h2 id="fxdlgtitle">Choose an effect</h2>
     <input id="fxsearch" type="text" placeholder="Search all effects…" title="Type to search every effect by name" style="flex:1;max-width:260px">
     <span class="grow"></span>
-    <label class="inl fxanimlbl" title="Play the effect in the preview strip (an approximation of the real lights)"><input type="checkbox" id="fxanim"> Animate</label>
+    <label class="inl fxanimlbl" title="Play the effect in the preview strip"><input type="checkbox" id="fxanim"> Animate</label>
     <button id="fxdone" class="primary mini" title="Close (Esc)" autofocus>Done</button>
-    <canvas id="cvFxPrev" title="Your build with this effect (approximate preview)"></canvas></div>
+    <canvas id="cvFxPrev" title="Your build with this effect"></canvas></div>
   <div class="dlgbody">
     <div class="twocol">
       <div class="colL" id="fxcats" title="Effect groups"></div>
       <div class="colR"><div class="fxgrid" id="fxlist"></div></div>
     </div>
-    <div class="inl" style="margin-top:8px">
-      <label title="Hide effects whose colors are fixed and can't follow your color choices"><input type="checkbox" id="fxhidefixed"> Hide effects with built-in colors</label>
-      <span class="muted">· 🎨 normally brings its own colors (the studio switches it to yours) · 🔒 built-in colors, can't use yours · ⊘ no preview here</span>
+    <div class="inl fxfoot">
+      <label title="Hide effects marked 🔒: they use their own built-in colors instead of yours"><input type="checkbox" id="fxhidefixed"> Hide 🔒 fixed-color effects</label>
+      <span class="muted fxhint">Tap an effect to preview it · 🔒 uses its own colors · ☆ favorite</span>
     </div>
-    <p class="muted" style="margin:6px 0 0">Click an effect to try it in the preview above (tick Animate to see it move); the window stays open so you can compare. ☆ marks a favorite.</p>
   </div>
 </dialog>
 

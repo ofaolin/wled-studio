@@ -294,7 +294,11 @@ dialog, .patscroll, .colL, .colR { overscroll-behavior: contain; }
 .fxi .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .fxi .tag, .tag { font-size: 9px; color: var(--dim); }
 .fxi .tag { font-size: 12px; flex: none; cursor: help; }
-.tag.palette { color: var(--warn); } .tag.fixed { color: var(--bad); }
+.tag.fixed { color: var(--bad); }
+#fxdlg .fxfoot { margin-top: 8px; }
+/* no tooltips on touch screens: a one-line key instead */
+.fxhint { display: none; }
+@media (hover: none) { .fxhint { display: inline; } }
 
 /* custom effect builder */
 .effprev { flex: 1 1 100%; order: 9; display: grid; gap: 6px; min-width: 0; }

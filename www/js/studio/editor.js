@@ -97,7 +97,6 @@ function editorHtml(s, full) {
       <div class="inl"><button class="fxbtn" data-act="pickfx" title="Browse effects by group, search, and try them out">${esc(fxName(s.fx))} ▾</button>
         <button class="star${store.favFx.includes(s.fx) ? " on" : ""}" data-act="favfx" title="${store.favFx.includes(s.fx) ? "Remove from favorite effects" : "Add to favorite effects"}">${store.favFx.includes(s.fx) ? "★" : "☆"}</button></div>
       <div class="fxchips"></div></div></div>
-    ${WledSim.supported(s.fx) ? "" : `<div class="f"><span></span><span class="muted">No browser preview for ${esc(fxName(s.fx))} yet, so your build shows it as still colors. Send it to see it move.</span></div>`}
     ${cmode === "fixed" ? `<div class="f"><span></span><span class="cnote fixed" title="${esc(MODE_TIP.fixed)}">${esc(fxName(s.fx))} has its own built-in colors, so the colors you pick aren't used.</span></div>` : ""}
     ${cmode === "palette" ? `<div class="f"><span></span><span class="cnote" title="${esc(MODE_TIP.palette)}">${MYPALS().includes(s.pal)
         ? `${esc(fxName(s.fx))} normally brings its own colors; it's using <b>your colors</b> through the “${esc(PAL[s.pal])}” palette. <button class="mini" data-act="owncol" title="Let the effect use its own palette instead">Use its own colors</button>`
@@ -154,7 +153,7 @@ let fxMode = "layer", fxCatSel = ui.fxCat || "all";
 function openFx(mode) {
   fxMode = mode; $("#fxsearch").value = "";
   $("#fxdlgtitle").textContent = mode === "layer" ? "Effect for " + (targets().length > 1 ? targets().length + " checked layers" : label(L[focus], focus)) : "Effect for the pattern";
-  $("#cvFxPrev").title = mode === "layer" ? "Your build with this effect (approximate)" : "Your pattern with this effect (approximate)";
+  $("#cvFxPrev").title = mode === "layer" ? "Your build with this effect" : "Your pattern with this effect";
   renderFxDialog(); $("#fxdlg").showModal(); drawFxPrev();
   if (!phoneMQ.matches) $("#fxsearch").focus();      // on phones that would pop the keyboard over half the picker
 }
@@ -165,9 +164,9 @@ function renderFxDialog() {
   $("#fxcats").innerHTML = FX_CATS.map(([c, n]) => { const k = inCat(c).length; return (k || c === "fav") ? `<button class="gi${c === fxCatSel && !q ? " sel" : ""}" data-cat="${c}" title="Show ${esc(n)}">${esc(n)}<span class="n">${k}</span></button>` : ""; }).join("");
   let list = q ? EFFECTS.filter(([n]) => n.toLowerCase().includes(q)) : inCat(fxCatSel);
   if ($("#fxhidefixed").checked) list = list.filter(([, i]) => colorMode(i) !== "fixed" || i === cur);
-  $("#fxlist").innerHTML = list.map(([n, i]) => `<div class="fxi${i === cur ? " sel" : ""}" data-fx="${i}" title="Use ${esc(n)}${WledSim.supported(i) ? "" : " (no browser preview: send it to see it move)"}">
+  $("#fxlist").innerHTML = list.map(([n, i]) => `<div class="fxi${i === cur ? " sel" : ""}" data-fx="${i}" title="Preview ${esc(n)}${colorMode(i) === "fixed" ? " (uses its own colors)" : ""}">
       <button class="star${store.favFx.includes(i) ? " on" : ""}" data-star="${i}" title="${store.favFx.includes(i) ? "Remove from favorites" : "Add to favorites"}">${store.favFx.includes(i) ? "★" : "☆"}</button>
-      <span class="nm">${esc(n)}</span>${MODE_TAG[colorMode(i)] ? `<span class="tag ${colorMode(i)}" title="${esc(MODE_TIP[colorMode(i)])}">${MODE_TAG[colorMode(i)]}</span>` : ""}${WledSim.supported(i) ? "" : `<span class="tag" title="No browser preview: send it to see it move">⊘</span>`}${colorMode(i) === "fixed" ? `<span class="fxstrip" style="background:${fixedCss(i)}" title="The colors ${esc(n)} uses"></span>` : ""}</div>`).join("") ||
+      <span class="nm">${esc(n)}</span>${MODE_TAG[colorMode(i)] ? `<span class="tag ${colorMode(i)}" title="${esc(MODE_TIP[colorMode(i)])}">${MODE_TAG[colorMode(i)]}</span>` : ""}${colorMode(i) === "fixed" ? `<span class="fxstrip" style="background:${fixedCss(i)}" title="The colors ${esc(n)} uses"></span>` : ""}</div>`).join("") ||
     `<p class="muted" style="padding:6px">${fxCatSel === "fav" && !q ? "No favorites yet: tap ☆ on any effect." : "No effects match."}</p>`;
 }
 $("#fxcats").addEventListener("click", e => { const b = e.target.closest("[data-cat]"); if (!b) return; fxCatSel = ui.fxCat = b.dataset.cat; saveUi(); $("#fxsearch").value = ""; renderFxDialog(); });
