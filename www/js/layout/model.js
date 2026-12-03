@@ -786,3 +786,63 @@ export function layoutStats(l) {
   for (const r of l.runs) { leds += r.count; const c = r.controllerId || ""; per[c] = Math.max(per[c] || 0, r.start + r.count); }
   return { runs: l.runs.length, leds, sections: l.sections.length, perController: per };
 }
+
+// ---------- one controller's lights across layouts ----------
+// The same controller's LEDs can be drawn in several layouts (front view, side
+// view…). LED indexes belong to the controller, not to a layout, so numbering,
+// totals and overlaps are worked out across every layout. `layouts` may be full
+// layouts or the summaries from GET /api/layouts?detail=1 (runs/sections with
+// controllerId, start, count; no drawing).
+
+/** Every run with LEDs, as [start, stop) spans: [{ a, b, layoutId, layoutName, runId, runName, controllerId }]. */
+export function runSpans(layouts, controllerId = null) {
+  const out = [];
+  for (const l of layouts || []) for (const r of l?.runs || []) {
+    if (!r || (controllerId != null && r.controllerId !== controllerId)) continue;
+    const a = Math.max(0, Math.round(+r.start || 0)), n = Math.max(0, Math.round(+r.count || 0));
+    if (n > 0) out.push({ a, b: a + n, layoutId: l.id, layoutName: l.name, runId: r.id, runName: r.name, controllerId: r.controllerId || "" });
+  }
+  return out;
+}
+
+/** First LED after every run on the controller, in every layout (optionally ignoring one run). */
+export function nextFreeAcross(layouts, controllerId, { exclude = null } = {}) {
+  let n = 0;
+  for (const s of runSpans(layouts, controllerId)) if (s.runId !== exclude) n = Math.max(n, s.b);
+  return n;
+}
+
+/** Per controller: { leds (distinct LEDs drawn), first, last, nextFree, runs, layouts (count), used: merged ranges }. */
+export function controllerTotals(layouts) {
+  const by = {};
+  for (const s of runSpans(layouts)) {
+    const t = by[s.controllerId] || (by[s.controllerId] = { spans: [], layoutIds: new Set() });
+    t.spans.push([s.a, s.b]); t.layoutIds.add(s.layoutId);
+  }
+  const out = {};
+  for (const [cid, t] of Object.entries(by)) {
+    const used = mergeRanges(t.spans);
+    out[cid] = { leds: rangesCount(used), first: used[0][0], last: used[used.length - 1][1] - 1, nextFree: used[used.length - 1][1], runs: t.spans.length, layouts: t.layoutIds.size, used };
+  }
+  return out;
+}
+
+/** Other runs (any layout) that use some of the same LEDs as `run`: [{ a, b, layoutId, layoutName, runId, runName }]. */
+export function overlapsWith(layouts, run) {
+  if (!run || !run.count || !run.controllerId) return [];
+  const a0 = run.start, b0 = run.start + run.count, out = [];
+  for (const s of runSpans(layouts, run.controllerId)) {
+    if (s.runId === run.id) continue;
+    const a = Math.max(a0, s.a), b = Math.min(b0, s.b);
+    if (b > a) out.push({ ...s, a, b });
+  }
+  return out;
+}
+
+/** [start, stop) split into n nearly equal parts (earlier parts get the extra LEDs). */
+export function splitRange(a, b, n) {
+  const len = Math.max(0, b - a); n = Math.max(1, Math.min(Math.round(n) || 1, len || 1));
+  const out = []; let at = a;
+  for (let k = 0; k < n; k++) { const w = Math.floor(len / n) + (k < len % n ? 1 : 0); if (w > 0) out.push([at, at + w]); at += w; }
+  return out;
+}

@@ -28,14 +28,19 @@ export class SseHub {
     this.#write(res, "hello", this.hello());
   }
 
-  #write(res, event, data) {
+  #write(res, event, data, frame = null) {
     if (res.destroyed || res.writableEnded) { this.clients.delete(res); return; }
     // A client that stopped reading (sleeping phone on a dead network) is dropped.
     if (res.writableLength > this.maxBuffered) { this.clients.delete(res); res.destroy(); return; }
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    res.write(frame ?? `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
-  send(event, data) { for (const res of this.clients) this.#write(res, event, data); }
+  // serialized once for every client
+  send(event, data) {
+    if (!this.clients.size) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of this.clients) this.#write(res, event, data, frame);
+  }
 
   close() {
     clearInterval(this.timer);

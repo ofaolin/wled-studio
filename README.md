@@ -14,7 +14,7 @@ at 360 px wide.
 *(to be added)*
 
 - Dashboard with the Layout view (all your layouts on one canvas, every controller live; arrange and save it)
-- Studio: layers, effect editor, the build on the drawn shape
+- Studio: layers, the draft on the drawn shape, the layer editor, painting bulbs
 - Layout designer (drawing a roofline over a photo, sections)
 - Schedules with the 7-day timeline
 - Settings: controllers and Home Assistant outlets
@@ -104,17 +104,33 @@ outlet just get WLED's own on/off.
   turns it into a canvas you arrange: drag layouts to move them, drag a corner to resize, the round handle to
   rotate (Shift snaps to 15°), change the stacking order, hide a layout's background, add or remove layouts,
   undo; *Save* keeps the arrangement on the server for every device (works with touch: drag, pinch to zoom).
-- **Studio** (per controller, *Open studio*) — the scene builder: layers are WLED segments (up to 32), each with
-  its effect, colors and palette; *Build a pattern…* lays a list of colors along the strip; *Custom effect…*
-  makes frame-by-frame animations WLED doesn't have; **Scenes** and **Playlists** are ordinary WLED presets (they
-  also work from WLED's UI and Home Assistant). Your build is a draft until you *Send to lights*. Effect previews
-  run WLED's own effect code (see *Engine* below). When a layout contains the controller, *Strip / Shape*
-  shows the lights and your build on the drawn shape, and *From layout sections…* turns the layout's sections
-  into layers (one per range, named and colored after the section).
+- **Studio** (per controller, *Open studio*) — a full-screen workspace for designing what the lights do:
+  - **Layers** (left): each layer covers a *target* — named sections and whole runs from your layouts (they stay
+    linked: change a section in Layouts and the layer follows), typed LED ranges, or bulbs picked on the drawing,
+    in any mix. Higher layers paint over lower ones; drag ⠿ to reorder. Select several (checkboxes, Shift / ⌘)
+    to edit them together, turn them on or off, duplicate or delete them. *+ Layer* makes one layer per section
+    in one click.
+  - **The stage** (center): your draft on the drawn shape of every layout that uses the controller (or a strip of
+    LEDs when there's no layout). Select bulbs by clicking, box or lasso and make a layer from them, add them to
+    a layer, paint them a color or give them an effect; or pick *Paint* and paint bulbs one by one. *Draft*,
+    *Live* or *Both*; *Animate* plays the effects with WLED's own effect code (see *Engine* below).
+  - **The layer editor** (right): the layer's name, what it covers, and its look — an **Effect** (with colors,
+    palette, sliders and spacing), a repeating **Pattern** of colors (with holiday, team and your own color
+    sets), **Paint** (per-bulb colors) or a **Custom** frame-by-frame effect.
+  - Your build is a draft until you *Send to lights* (or turn on *Auto-send*); *Review* shows what changed.
+    The **Library** holds your **Scenes** and **Playlists** (ordinary WLED presets, so they also work from
+    WLED's UI and Home Assistant; a scene keeps its layers) and your **custom effects**, which are kept by the
+    studio — not on the controller — until you put one on the lights to play by itself.
+  - WLED runs each layer as one or more segments (up to 32 on an ESP32); the counter in the Layers panel shows
+    how many your build needs.
 - **Layouts** — draw the physical shape of your lights over a photo of the house (or from a template: roofline,
   tree, window, arch, straight run, 16×16 matrix), set how many LEDs each run has and which controller and LED
-  index it starts at, split them into named **sections**, and watch them **Live** or as a **Preview**. Sections
-  can be applied to a controller as WLED segments. A layout can span several controllers.
+  index it starts at, split them into named **sections**, and watch them **Live** or as a **Preview**. A
+  controller's lights are numbered across all your layouts (e.g. a front view and a side view of the house): a
+  new run starts at the next free LED, totals add up per controller, and runs that reuse the same LEDs are
+  flagged. Make a section from a run in one click, split a run into several, lasso bulbs or type ranges; the
+  *All* tab lists every run and section of every layout. Sections can be applied to a controller as WLED
+  segments. A layout can span several controllers.
 - **Schedules** — at a time or at sunrise/sunset with an offset, on chosen days, optionally only between two
   dates (e.g. Nov 15 – Jan 10, wrapping the new year). Actions: power on/off (with the outlet), a preset or
   playlist, brightness, or any WLED state. They run on the server, in `TZ`; sunrise/sunset needs your location

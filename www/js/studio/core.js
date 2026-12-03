@@ -20,13 +20,16 @@ const SERVER_MODE = !qhost;
 if (qhost) $("#wledui").href = BASE + "/";
 
 let FX = [], FXM = [], PAL = [], COUNT = 0, MAXSEG = 32, presets = {};
-let L = [];                 // the build: layers = WLED segments, in id order
-let focus = 0;
-const checked = new Set();
+let L = [];                 // the build: layers in paint order (index 0 = bottom); see model.js / docs/STUDIO-V3.md
+let selIds = new Set();     // selected layers (ids)
+let focusId = null;         // the primary selected layer (the editor shows it)
+let LIGHTS = null;          // this controller's runs and sections from every layout (GET /api/controllers/:id/lights); null in direct mode / until loaded
+let focus = 0;              // deprecated: index of the focus layer in L (kept in sync for older code)
+const checked = new Set();  // deprecated (v2 multi-select by index); use selIds
 let devSegs = 0;            // segments on the controller, so removed layers get cleared on send
 let dirty = false, autoSend = false, power = true;
 let frame = null;           // latest live LED colors from the controller (RGB bytes)
-let hist = [], lastMark = 0;
+let hist = [], redoHist = [], lastMark = 0;
 let editPl = null;
 
 // ---------- API: one request at a time (the ESP32 503s when it's busy) ----------
@@ -74,7 +77,23 @@ function api(path, body, timeout = 10000) {
 const CACHE_KEY = "wledStudioCache:" + (CID ? "c:" + CID : BASE || location.host);   // one cache per controller
 const cache = (() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch { return {}; } })();
 let cacheT = 0;
-function cacheSet(k, v) { cache[k] = v; clearTimeout(cacheT); cacheT = setTimeout(() => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch {} }, 300); }
+// The unsent draft changes with every edit, so it has its own key: writing it doesn't
+// re-serialize the rest of the cache (presets, effect metadata: often 100+ KB).
+const DRAFT_KEY = CACHE_KEY + ":draft";
+try { const d = localStorage.getItem(DRAFT_KEY); if (d) cache.draft = JSON.parse(d); } catch {}
+let draftCacheT = 0, cacheDirty = false;
+function cacheFlush() {
+  clearTimeout(cacheT); cacheT = 0;
+  if (cacheDirty) { cacheDirty = false; try { const { draft, ...rest } = cache; localStorage.setItem(CACHE_KEY, JSON.stringify(rest)); } catch {} }
+  if (draftCacheT) { clearTimeout(draftCacheT); draftCacheT = 0; try { localStorage.setItem(DRAFT_KEY, JSON.stringify(cache.draft ?? null)); } catch {} }
+}
+function cacheSet(k, v) {
+  cache[k] = v;
+  if (k === "draft") { clearTimeout(draftCacheT); draftCacheT = setTimeout(() => { draftCacheT = 0; try { localStorage.setItem(DRAFT_KEY, JSON.stringify(cache.draft ?? null)); } catch {} }, 300); return; }
+  cacheDirty = true; clearTimeout(cacheT); cacheT = setTimeout(cacheFlush, 300);
+}
+// a reload right after a change (e.g. just after saving a scene) must not bring back an older draft
+addEventListener("pagehide", () => { if (cacheT || draftCacheT) { cacheDirty = cacheDirty || !!cacheT; cacheFlush(); } });
 
 // ---------- one writer at a time, across every device ----------
 // Studio writes (presets, the settings file) are read-change-write cycles, so
@@ -191,12 +210,15 @@ async function flushStore() {
   }
 }
 const setMember = (arr, v, on) => { const i = arr.indexOf(v); if (on && i < 0) arr.push(v); if (!on && i >= 0) arr.splice(i, 1); };
+// Re-render everything that shows the studio file (favorites, folders, effects…).
+// Each part belongs to another studio file and may not exist (yet): call only what's defined.
+// (editor.js may define its own renderStoreViews; a later function declaration replaces this one.)
+const callIf = (name, ...a) => { const f = globalThis[name]; if (typeof f === "function") { try { return f(...a); } catch (e) { console.warn(name, e); } } };
 function renderStoreViews() {
-  renderFxChips(); renderEdFavs(); renderPatFavs(); renderSetGroups(); renderSetList();
-  const fx = L[focus]?.fx, on = store.favFx.includes(fx);
+  for (const n of ["renderFxChips", "renderEdFavs", "renderPatFavs", "renderSetGroups", "renderSetList", "renderScenes", "renderPlaylists", "renderFolderSelects", "renderPlRows", "renderEffects"]) callIf(n);
+  const fx = typeof focusLayer === "function" ? focusLayer()?.fx : undefined, on = store.favFx.includes(fx);
   document.querySelectorAll('[data-act="favfx"]').forEach(star => { star.classList.toggle("on", on); star.textContent = on ? "★" : "☆"; star.title = on ? "Remove from favorite effects" : "Add to favorite effects"; });
-  if ($("#fxdlg").open) renderFxDialog();
-  renderScenes(); renderPlaylists(); renderFolderSelects(); renderPlRows(); renderEffects();
+  if ($("#fxdlg")?.open) callIf("renderFxDialog");
 }
 // Per-browser conveniences (where you were in a list); fine to lose.
 const ui = (() => { let d = {}; try { d = JSON.parse(localStorage.getItem("wledStudioUI") || "{}"); } catch {} return d; })();
@@ -297,9 +319,13 @@ const CAT_RULES = [
   ["noise", /noise|plasma|perlin|blobs|lissajous|drift|soap|octopus|distortion|waving|metaballs|plasmoid|swirl|julia|tartan|sine/],
   ["static", /^solid/],
 ];
+// Effects made only for 2D matrix panels (WLED's fxdata flags have "2" but not "1"):
+// on a plain strip they show one row of the 2D picture, or nothing much.
+function is2D(i) { const flags = (FXM[i] || "").split(";")[3] || ""; return flags.includes("2") && !flags.includes("1"); }
+const TAG_2D = `<span class="tag d2" title="2D only: made for matrix panels. On a strip of lights it shows just one line of the picture">2D</span>`;
 function fxCat(i) {
   const n = (FX[i] || "").toLowerCase(), flags = (FXM[i] || "").split(";")[3] || "";
-  if (flags.includes("2") && !flags.includes("1")) return "2d";
+  if (is2D(i)) return "2d";
   if (/[vf]/.test(flags)) return "audio";
   for (const [c, re] of CAT_RULES) if (re.test(n)) return c;
   return "other";

@@ -106,6 +106,9 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
 
 // views.json   (the dashboard's Layout view: layouts placed together; see "Views" below)
 { views: [ View ] }
+
+// effects.json (the studio's custom effects; see "Studio" below)
+{ effects: [ Effect ] }
 ```
 
 ### Layout
@@ -236,6 +239,11 @@ GET    /api/layouts/:id | PUT /api/layouts/:id (full Layout) | POST /api/layouts
                                     PUT takes If-Match: "<updatedAt the edit is based on>" → 409 { error, updatedAt }
                                     if it was saved elsewhere meanwhile (atomic; without the header: last write wins)
                                     DELETE also removes the layout from every view
+GET    /api/layouts?detail=1               → the list, each layout also with runs {id, name, controllerId, start, count, reverse}
+                                    and sections {id, name, color, controllerId, ranges} (no drawing, no photo)
+GET    /api/controllers/:id/lights         → one controller's lights across every layout (see "Studio": LIGHTS); 404 unknown controller
+GET    /api/effects | POST /api/effects | GET /api/effects/:id | PUT /api/effects/:id | DELETE /api/effects/:id
+                                    custom effects (see "Studio"); PUT takes If-Match: "<updatedAt>" → 409 { error, updatedAt }
 GET    /api/views                          → { views: [View] }
 GET    /api/views/:id | PUT /api/views/:id (View: name?, items, canvas?) | DELETE /api/views/:id
                                     PUT takes If-Match: "<updatedAt>" → 409 { error, updatedAt } if it moved on,
@@ -259,7 +267,7 @@ with an open page, i.e. an open `/c/:id/ws` or a proxied request in the last 30 
 every 30 s (outlet changes also arrive sooner through the live HA connection, see below).
 
 SSE events (`event: <name>\ndata: <json>`): `status` (one Status),
-`controllers` (full list after any change), `schedules`, `layouts`
+`controllers` (full list after any change), `schedules`, `effects` (`{id}` or `{id, deleted}`), `layouts`
 (`{id}` changed), `views` (`{id, updatedAt}` or `{id, deleted}`), `log` (one entry), `device` / `devices` (Home Assistant
 devices, see below), `hello` on connect, `ping` every 25 s.
 
@@ -553,10 +561,7 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   the year; year-round ones first), one "Teams" group, then ★ My sets; direct mode
   (`?host=`) uses the US defaults.
 - Live updates via `/api/events` (SSE) + each controller's `/c/:id/ws`.
-- Studio ↔ layout view: `studio.html` exposes `window.studioBuild = { getLayers(), count, focus,
-  controllerId, mount (#studio-layout, hidden until used), onChange(fn) → unsub, colors(tSec?) →
-  [[r,g,b]|null] per LED (gamma applied, as the build strip shows), live() → last live-view RGB
-  bytes, onLive(fn) → unsub }`. The studio's JS is classic scripts in `www/js/studio/` (shared
+- **Studio** (`studio.html`, `js/studio/`, `css/studio*.css`): see "Studio" below.
 - **Layout view** (dashboard, `js/layout-view.js`, `css/layout-view.css`): the
   view "main" drawn on a blueprint canvas (`LayoutView` with `blueprint`,
   `itemLabels`: each layout's name under its bottom-left corner), live, fitted
@@ -572,7 +577,6 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   editing, shows a banner (Load theirs / Keep mine) — never a silent
   overwrite. *Cancel* drops the edit. `window.__layoutView` exposes state for
   e2e.
-  global scope, v1 code); `?host=` still runs it directly against a controller without the server.
 - Mobile first: works at 360 px wide, touch targets ≥ 40 px, no horizontal
   scroll, installable (manifest + icons), respects reduced motion.
 - Themes (`www/css/tokens.css`, `www/js/theme.js`): Midnight (default: deep navy,
@@ -588,6 +592,219 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   `document` `themechange` (`detail.theme`) so canvases re-read tokens and redraw.
   Pixel-art icons drawn as crisp SVG `<rect>`s, pixel font only for small accents
   (logo, section labels), system UI font for everything else.
+
+## Studio (per controller, `studio.html?c=<id>`)
+
+A full-screen workspace like the layout editor: **Layers** on the left (top-most
+first, drag ⠿ to reorder, checkboxes / Shift / ⌘-click to select several, a bulk
+bar for On · Off · Duplicate · Delete, "+ Layer ▾": empty, from sections or
+runs, one layer per section, from selected bulbs, paint layer), the **stage** in
+the center (the draft drawn on every layout that has this controller's lights —
+the dashboard's saved Layout view placement, else a grid that fits the stage —
+with Select / Paint / Erase / Pan tools, Draft · Live · Both, Shape · Strip,
+Animate, and a selection bar: New layer · Add to / Remove from the layer ·
+Paint · Effect…; a large LED strip when there's no layout or in direct mode),
+the **draft bar** under it (live and draft strips, Review, undo / redo, Copy
+lights, Auto-send, Send to lights) and the **layer editor** on the right (name,
+Lights, and the look: Effect | Pattern | Paint | Custom, brightness and
+options; with several layers selected, only the setting you change is applied
+to all of them). The **Library** button opens one window with Scenes ·
+Playlists · Effects and a search box. Phones (≤ 760 px): the stage stays at the
+top while the Layers | Edit panel scrolls under it; the draft bar sticks to the
+bottom. `?host=<ip>` still runs the studio straight against a controller
+(no layouts, no studio library: LED-range targets and the controller's v2 effects).
+
+Classic scripts in one global scope, in this order: `effects.js`,
+`js/studio/core.js` (requests queue, cache, lock, studio file, effect
+metadata), `model.js` (pure: layers, targets, compiling; also
+`globalThis.StudioModel` for Node tests in `test/studio/`), `build.js` (state,
+undo, send, draft, strips, live view, `window.studioBuild`), `editor.js`
+(layer list, layer editor, effect picker, Lights picker), `pattern.js` (color
+sets, pattern look), `custom-effects.js` (effect editor, custom layers on the
+lights), `library.js` (the Library window), `main.js` (header, startup); then
+the module `js/studio/stage.js` (`window.studioStage`).
+
+### Layers
+
+`L` is the build in **paint order** (index 0 is painted first; later layers
+paint over earlier ones, like WLED segments). The list shows it top-most first.
+
+```js
+Layer = {
+  id: "ly_k3j9a",          // stable, unique within the build (uid("ly_"))
+  n: "Gables",             // name ("" → shown as a name derived from the target, e.g. "Left gable", else "Layer 3")
+  on: true,
+  target: [                // what it covers: the UNION of these, clipped to [0, COUNT)
+    { k: "sec", layout: "l_ab12", id: "s_x" },   // live link to a layout section (this controller's ranges)
+    { k: "run", layout: "l_ab12", id: "r_x" },   // live link to a whole run ([start, start+count))
+    { k: "leds", ranges: [[a, b], ...] },        // typed LED ranges / bulbs picked on the drawing; stop exclusive
+  ],                       // [] = all LEDs on the controller ("All lights")
+  kind: "effect" | "pattern" | "paint" | "custom",
+  // look — used by kinds effect, pattern, custom(fallback colors):
+  fx, sx, ix, c1, c2, c3, pal, col: [[r,g,b] ×3], rev, mi, o1, o2, o3, bri,
+  grp: 1, spc: 0,          // kind effect: light `grp` of every `grp+spc` LEDs (spacing)
+  pattern: null | { cells: [colorIdx | -1, ...], colors: ["#rrggbb", ...] },  // kind pattern
+  paint: null | { [led: string]: "rrggbb" },     // kind paint: per-LED colors; LEDs not in the map are transparent
+  custom: null | { effectId: "e_xxxx" },         // kind custom: a library custom effect (see Effects)
+}
+```
+
+A missing/broken link (section or run deleted) resolves to no LEDs and shows
+as a warning chip "Missing section" in the UI — never throws.
+
+
+### LIGHTS: one controller's lights across every layout
+
+`GET /api/controllers/:id/lights` (also the source of "next free LED" in the
+layout editor). Only layouts with this controller's runs or sections are
+listed; missing run counts default like the client (50, or 256 for a matrix).
+
+```js
+// GET /api/controllers/:id/lights →
+{
+  controllerId,
+  layouts: [{ id, name, updatedAt,
+    runs: [{ id, name, start, count, reverse }],     // this controller's runs only
+    sections: [{ id, name, color, ranges }] }],      // this controller's sections only
+  used: [[a, b], ...],   // merged LED ranges covered by this controller's runs, all layouts
+  total: 450,            // number of distinct LEDs drawn (size of `used`)
+  nextFree: 450,         // first LED index after every run on this controller, all layouts
+  overlaps: [{ a, b, runs: [{ layoutId, runId }] }]   // LEDs claimed by more than one run (may be legit: same lights drawn in two views)
+}
+```
+SSE: the studio re-fetches when a `layouts` event arrives.
+
+
+### Compiling to WLED segments (`model.js`)
+
+`compileBuild(L, { count, maxseg, lights }) → { segs, owners, total, over, problems }`
+
+- `resolveTarget(layer, lights, count) → [[a,b],...]` merged, sorted, clipped.
+- kind **effect**: one segment per resolved range, with the look and grp/spc.
+- kind **pattern**: for each range × each run of same-colored cells in one repeat
+  (`unit = cells.length`): `start = a + run.pos`, `stop = b`, `grp = run.width`,
+  `spc = unit - run.width`, `col[0] = that color`, the layer's fx/sliders/palette.
+  (Same as v1's pattern builder: start shifted instead of WLED offset.)
+- kind **paint**: segments over the painted LEDs inside the target (fx 0 Solid,
+  per-LED colors via WLED's `"i"` field: `[startRel, stopRel, "RRGGBB", ...]` or
+  `[idxRel, "RRGGBB", ...]`, indexes relative to the segment start; WLED freezes
+  such a segment). Adjacent painted runs are merged into one segment when the
+  LEDs between them are not covered by any lower visible layer (gaps painted
+  black inside the "i" list), so a paint layer at the bottom is one segment.
+- kind **custom**: for the still preview and the segment count, the frame-0
+  segments of the effect; the live animation and sending are
+  `customColorAt` / `sendCustom` (`custom-effects.js`).
+- `owners[i]` = layer id for segs[i]; `total` = segs.length; `over` = total > maxseg.
+- WLED segment ids are assigned 0..n-1 in paint order at send time; segments
+  the controller had beyond n are cleared (`{id, stop: 0}`) as today.
+
+`renderBuild(tSec | null) → [[r,g,b] | null] × COUNT` (raw colors, no gamma):
+still colors when `tSec === null`, animated otherwise (WledSim.render for
+effect/pattern segments; paint colors; `customColorAt` for custom layers),
+with correct top-most-wins compositing per LED. `ownerAt(led) → layerId|null`
+(top-most visible layer covering that LED).
+
+WLED drops `"i"` colors on a segment created in the same message, so
+`sendCompiled(comp)` sends the segments first, then the painted colors. One
+custom-effect layer per build.
+
+### Globals
+
+```
+COUNT, MAXSEG, FX, FXM, PAL, store, presets, LIGHTS, L
+selIds: Set<layerId>, focusId: layerId|null          // selected layers; focus = the primary one (editor shows it)
+layerById(id), focusLayer(), selectedLayers() → Layer[] (focus first)
+selectLayers(ids, focusId?), setFocus(id)            // re-render list + editor + stage highlight
+edit(fn, { merge = false } = {})                     // undo checkpoint (merge: collapse quick successive edits), run fn(), renderAll(), changed()
+undo(), redo(), canUndo(), canRedo()
+addLayer(partial = {}, { above = focusId } = {}) → Layer   // new layer placed above `above` (top if null), selected
+removeLayers(ids), duplicateLayers(ids), moveLayer(id, toIndex /* in L, paint order */)
+setLayersOn(ids, on)
+paintLeds(leds: number[], hex: "rrggbb" | null)      // paints into the focus layer if it is kind paint, else the top-most paint layer, else creates "Paint" at the top; null erases
+setTarget(id, target), addToTarget(id, part), removeLedsFromTarget(id, leds)
+targetLabel(part) → "Left gable" / "Roofline run" / "LEDs 0–49"; layerName(layer, i)
+compileBuild, resolveTarget, renderBuild, ownerAt, buildSegCount()
+layersFromSegs(segs) → Layer[]                       // import (Copy lights / old scenes): links a segment to a section when its range equals the section's ranges exactly, else a leds target
+renderAll()                                          // calls renderLayers(), renderEditor(), drawBuild(), renderDraft(), notifyBuild()
+changed(), send(), renderDraft(), drawBuild(), status(msg, err)
+onLights(fn)                                         // called when LIGHTS loads/changes
+```
+
+`editor.js` / `pattern.js` / `main.js`:
+
+```
+renderLayers()          // the layer list (left panel)
+renderEditor()          // the layer editor (right panel) for selectedLayers()
+openFx(mode)            // effect picker dialog (#fxdlg); mode "layer" applies to all selected layers
+openTargetMenu(layerId) // add section/run/LEDs/"Pick on drawing" to a layer's target
+renderStoreViews()      // (core.js calls it): favorites and effect chips; it calls
+                        // renderScenes(), renderPlaylists(), renderEffects() when defined
+```
+
+`library.js` / `custom-effects.js`:
+
+```
+renderScenes(), renderPlaylists(), renderEffects()
+openLibrary(kind?)                                  // ONE library window (#libdlg): tabs Scenes · Playlists · Effects + search; kind picks the tab (default: last used)
+openEffectEditor({ effectId?, layerId? })           // custom effect editor (#effdlg, built in JS), optionally for a layer
+customColorAt(layer, posInTarget, tSec) → [r,g,b] | null   // posInTarget = position counted along the layer's ranges one after another
+                                                    // (as model.js passes it); the block restarts at each range, like on the lights; null = see-through
+customColorAtLed(layer, led, ranges, tSec)          // same, by LED index
+customFrameSegs(layer, ranges, frameIdx) → segs     // one frame's segments; every frame has the same count (padded with copies)
+sendCustom(compiled) → Promise                      // one custom layer per build (throws otherwise): frame 0 via sendCompiled, then the
+                                                    // frames as "⟳ Studio draft · NN" presets + a "⟳ Studio draft" playlist (slots reused;
+                                                    // no write when nothing changed), started with ps
+applyEffectToLayers(effectId, ids?)                 // kind custom on those layers (default: selected; none selected → a new layer)
+EFFECTS_LIB: Effect[]                               // the studio's custom effects (server; direct mode: the controller's v2 ones)
+installEffect(e, {play}), uninstallEffect(e)        // "play by itself": frame presets on the whole strip + playlist, recorded in installs[CID]
+restorePaint(preset)                                // after applying a v3 preset: re-sends its paint layers' "i" colors
+```
+Presets hidden from Scenes/Playlists: v2 effects in the studio file, installs[CID]
+of library effects, "⟳ Studio draft" presets, and a scene's `studio.frames`.
+A scene with a custom layer is a playlist preset with `studio: { v: 3, layers, scene: true, frames }`
+(listed under Scenes, not Playlists).
+
+`stage.js` (ES module), `window.studioStage`:
+
+```
+studioStage = {
+  ready: bool,
+  selection() → number[]            // selected bulbs as LED indexes (sorted)
+  setSelection(leds), clearSelection(), onSelection(fn) → unsub
+  setTool("select" | "paint" | "erase" | "pan"), tool
+  brush: "rrggbb"                   // paint color (the Paint look sets it too)
+  pick({ title, onDone(ranges | null), initial? })   // "Pick bulbs" for a target: user selects bulbs, Done/Cancel
+  flash(ranges)                     // briefly outline those LEDs (hovering a target chip, a layer row)
+  view: "draft" | "live" | "split", setView(v), fit(), mode: "layout" | "strip", refresh(), reload()
+}
+```
+The stage reads the build through `window.studioBuild` (`build.js`:
+`getLayers`, `layers`, `count`, `colors(t)` (gamma applied), `onChange`,
+`onLive`, `live`, `focusId`, `selIds`, `onSelect(fn)`, `lights`, `onLights`) and may call the
+globals above directly by name.
+
+### Effects library (server)
+
+```
+GET    /api/effects                → { effects: [Effect] }
+POST   /api/effects                body Effect without id → 201 Effect
+GET    /api/effects/:id            → Effect
+PUT    /api/effects/:id            If-Match: "<updatedAt>" → 409 { error, updatedAt } when changed elsewhere
+DELETE /api/effects/:id
+Effect = { id: "e_xxxx", name, updatedAt,
+  motion, colors: ["#rrggbb" | "off"], block, gap, step, time, pause, smooth, edited,
+  frames: [{ cells: [colorIdx | -1], hold: seconds }],
+  installs: { [controllerId]: { pl, frames: [presetIds], at } } }   // where it is installed as a standalone playlist
+```
+SSE `effects` (`{ id }` or `{ id, deleted }`). Max 500 effects, name 1–60
+chars, frames ≤ 64, cells ≤ 64. Stored in `DATA_DIR/effects.json`.
+Custom effects stored in a controller's `/wled-studio.json` (`store.effects`,
+v2) are listed too with "Move to studio library" (keeps working where installed).
+
+Scenes keep the build: a scene saved by the studio stores
+`studio: { v: 3, layers: L }` inside its WLED preset object (WLED ignores
+unknown keys), so loading the scene restores layers, targets and kinds;
+older presets load through `layersFromSegs`.
 
 ## Ports used in development
 

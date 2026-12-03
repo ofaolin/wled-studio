@@ -1,0 +1,119 @@
+/* Studio stage (js/studio/stage.js): the draft on the layout, with select /
+   paint tools, the selection bar and the strip fallback. The surrounding frame
+   (#stage's place in the full-screen studio grid) is css/studio.css. */
+
+.stg { display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
+
+/* ---------------- tool bar ---------------- */
+.stg-tools {
+  display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--panel);
+  min-height: 48px; container-type: inline-size;
+}
+.stg-tools::-webkit-scrollbar { display: none; }
+.stg-tools > * { flex: none; }
+.stg-tools .grow { flex: 1 1 auto; min-width: 4px; }
+/* one compact row: tool and Animate labels only when there's room */
+@container (max-width: 720px) { .stg-tools .stg-lbl { display: none; } .stg-tools .segmented > button { padding: 0 9px; } }
+.stg-brush[hidden] { display: none !important; }
+.stg-animbtn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text-2); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+.stg-animbtn:hover { border-color: var(--line-hover); color: var(--text); }
+.stg-animbtn[aria-pressed="true"] { background: var(--accent-soft, var(--panel-3)); color: var(--accent); border-color: var(--accent); }
+.stg-tools .segmented > button { padding: 0 10px; }
+.stg-tools .segmented > button .icon { flex: none; }
+.stg-selshape { color: var(--text-2); }
+.stg-brush { display: inline-flex; align-items: center; gap: 6px; }
+.stg-swatch, .stg-mini-swatch {
+  position: relative; display: inline-block; width: 30px; height: 30px; border-radius: var(--r-sm);
+  background: var(--c) !important; border: 1px solid var(--line-strong); box-shadow: 0 0 0 2px var(--bg) inset; cursor: pointer; flex: none;
+}
+.stg-mini-swatch { width: 24px; height: 24px; }
+.stg-swatch input, .stg-mini-swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.stg-swatch:focus-within, .stg-mini-swatch:focus-within { box-shadow: var(--focus); }
+.stg-quick { display: inline-flex; gap: 4px; }
+.stg .stg-qc {
+  width: 20px; height: 20px; min-width: 0; min-height: 0; border-radius: 4px; border: 1px solid var(--line);
+  background: var(--c) !important; padding: 0; margin: 0; cursor: pointer; box-shadow: none;
+}
+.stg .stg-qc:hover { border-color: var(--line-hover); }
+.stg .stg-qc.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.stg-anim { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-2); cursor: pointer; white-space: nowrap; }
+
+/* ---------------- canvas area ---------------- */
+.stg-canvas { position: relative; flex: 1 1 auto; min-height: 220px; background: var(--canvas-bg); overflow: hidden; outline: none; }
+.stg-panes { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr; }
+.stg-panes[data-view="split"] { grid-template-columns: 1fr 1fr; }
+.stg-panes:not([data-view="split"]) [data-pane="live"] { display: none; }
+.stg-panes[data-view="split"] [data-pane="live"] { border-left: 1px solid var(--line); }
+.stg-pane { position: relative; min-width: 0; min-height: 0; }
+.stg-cap {
+  position: absolute; left: 10px; top: 8px; z-index: 1; pointer-events: none;
+  font: 600 10px/1 var(--font-pixel, ui-monospace, monospace); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--canvas-label-fg); opacity: .75; display: none;
+}
+.stg-panes[data-view="split"] .stg-cap { display: block; }
+.stg-pane .layout-view-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.stg-strip { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.stg-strip canvas { display: block; touch-action: pan-y; }
+.stg-strip[data-tool="paint"] canvas, .stg-strip[data-tool="erase"] canvas { touch-action: none; }
+
+.stg-hint {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); max-width: min(520px, calc(100% - 20px));
+  padding: 6px 12px; border-radius: 999px; background: var(--canvas-label-bg); color: var(--canvas-label-fg);
+  font-size: var(--fs-xs); text-align: center; pointer-events: auto; box-shadow: var(--shadow-sm);
+}
+.stg-hint a { color: var(--accent); }
+
+.stg-banner {
+  position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 2; max-width: calc(100% - 20px);
+  padding: 6px 14px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-fg);
+  border: 1px solid var(--accent-line, var(--accent)); font-size: var(--fs-sm); box-shadow: var(--shadow);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.stg-picking .stg-canvas { box-shadow: inset 0 0 0 2px var(--accent); }
+
+.stg-tip {
+  position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none;
+  padding: 3px 8px; border-radius: var(--r-sm); background: var(--surface-tip); color: var(--tip-fg);
+  font-size: var(--fs-xs); white-space: nowrap; box-shadow: var(--shadow-sm);
+}
+
+/* ---------------- selection bar ---------------- */
+/* floats over the bottom of the drawing, so the drawing never jumps when it appears */
+.stg-selbar {
+  position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 4;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--r);
+  background: color-mix(in srgb, var(--panel-2) 92%, transparent); box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.stg-has-sel .stg-hint, .stg-picking .stg-hint { display: none; }
+.stg-selbar[hidden] { display: none; }
+.stg-selbar[data-kind="pick"] { background: var(--accent-soft); color: var(--accent-fg); }
+.stg-selbar .grow { flex: 1 1 auto; }
+.stg-selinfo { font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }
+.stg-selinfo .dim { color: var(--dim); }
+.stg-selbar[data-kind="pick"] .stg-selinfo .dim { color: inherit; opacity: .75; }
+.stg-selacts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.stg-paintgrp { display: inline-flex; align-items: center; gap: 4px; }
+.stg .stg-dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: var(--c); border: 1px solid #0006; }
+
+/* ---------------- phones ---------------- */
+@media (max-width: 760px) {
+  .stg-tools { gap: 6px; padding: 6px; flex-wrap: wrap; overflow: visible; min-height: 0; }
+  .stg-viewset [data-view="split"] { display: none; }   /* side by side is too narrow on a phone */
+  .stg-tools .stg-lbl { display: none; }
+  .stg-tools .segmented > button { padding: 0 9px; }
+  .stg-quick .stg-qc:nth-child(n+5) { display: none; }
+  .stg-anim span { display: none; }
+  .stg-selbar { gap: 6px; }
+  .stg-selinfo { flex: 1 1 100%; }
+  .stg-selacts { margin-left: 0; }
+  .stg-selacts .btn-sm { padding: 0 9px; }
+}
+@media (pointer: coarse) {
+  .stg .stg-qc { width: 26px; height: 26px; }
+  .stg-swatch { width: 36px; height: 36px; }
+}

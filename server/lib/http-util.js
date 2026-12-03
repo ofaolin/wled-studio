@@ -1,4 +1,6 @@
 // Small HTTP helpers shared by the API, proxy and static server.
+import crypto from "node:crypto";
+import zlib from "node:zlib";
 
 export class HttpError extends Error {
   constructor(status, message, extra) {
@@ -20,6 +22,57 @@ export function sendJson(res, status, body, headers = {}) {
     ...headers,
   });
   res.end(data);
+}
+
+// JSON for API GETs, faster on slow links:
+//  - gzipped when the client accepts it and the body is over 1 KB (async for big ones,
+//    so a multi-MB layout doesn't block the event loop);
+//  - `etag`: a validator (string, or "auto" = hash of the body). The response is then
+//    "Cache-Control: no-cache" (stored, but always revalidated) and an If-None-Match
+//    that matches answers 304 without a body. Without it: "no-store" as before;
+//  - `cacheKey`: the serialized (and gzipped) body is kept per key (e.g. id + updatedAt),
+//    so a big layout isn't stringified and gzipped again on every load.
+const GZ_MIN = 1024;
+const bodyCache = new Map();   // key → { json, gz, etag }
+let bodyCacheBytes = 0;
+const BODY_CACHE_MAX = 48 * 1024 * 1024;
+function cachePut(key, v) {
+  const old = bodyCache.get(key);
+  if (old) { bodyCacheBytes -= old.json.length + (old.gz?.length || 0); bodyCache.delete(key); }
+  bodyCache.set(key, v); bodyCacheBytes += v.json.length + (v.gz?.length || 0);
+  for (const [k, e] of bodyCache) { if (bodyCacheBytes <= BODY_CACHE_MAX) break; bodyCache.delete(k); bodyCacheBytes -= e.json.length + (e.gz?.length || 0); }
+}
+const gzipAsync = buf => new Promise((resolve, reject) => zlib.gzip(buf, { level: 6 }, (e, out) => e ? reject(e) : resolve(out)));
+const matchesEtag = (req, etag) => String(req.headers["if-none-match"] || "").split(/\s*,\s*/).some(t => t === etag || t === "*");
+
+export async function sendJsonFor(req, res, status, body, { etag = null, cacheKey = null, headers = {} } = {}) {
+  if (res.headersSent || res.destroyed) { try { res.end(); } catch {} return; }
+  let ent = cacheKey ? bodyCache.get(cacheKey) : null;
+  if (ent) { bodyCache.delete(cacheKey); bodyCache.set(cacheKey, ent); }        // LRU touch
+  else ent = { json: Buffer.from(JSON.stringify(body)), gz: null, etag: null };
+  if (etag === "auto") etag = ent.etag || (ent.etag = `W/"${crypto.createHash("sha1").update(ent.json).digest("base64url").slice(0, 22)}"`);
+  const h = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": etag ? "no-cache" : "no-store",
+    "Vary": "Accept-Encoding",
+    ...(etag ? { ETag: etag } : {}),
+    ...headers,
+  };
+  if (etag && status === 200 && matchesEtag(req, etag)) {
+    if (cacheKey && !bodyCache.has(cacheKey)) cachePut(cacheKey, ent);
+    delete h["Content-Type"];
+    res.writeHead(304, h); res.end(); return;
+  }
+  let out = ent.json;
+  if (ent.json.length > GZ_MIN && isGzipAccepted(req)) {
+    if (!ent.gz) ent.gz = ent.json.length > 64 * 1024 ? await gzipAsync(ent.json) : zlib.gzipSync(ent.json, { level: 6 });
+    out = ent.gz; h["Content-Encoding"] = "gzip";
+  }
+  if (cacheKey) cachePut(cacheKey, ent);
+  if (res.headersSent || res.destroyed) return;
+  h["Content-Length"] = out.length;
+  res.writeHead(status, h);
+  res.end(req.method === "HEAD" ? undefined : out);
 }
 
 export function sendError(res, err, log) {

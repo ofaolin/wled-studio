@@ -54,7 +54,7 @@ test("soak: pages open, live views streaming, scripted actions", async ({ newPag
     () => dash.locator(`.ctl-card[data-id="${stack.ctl.mtrx.id}"]`).getByRole("slider", { name: "Brightness" }).fill(String(60 + (n * 37) % 190)),
     () => lay.locator(`#modeSeg [data-mode="${n % 2 ? "preview" : "live"}"]`).click(),
     () => stack.api("GET", "/api/status"),
-    () => studio.locator('[data-lib="scenes"]').click().then(() => studio.locator('[data-lib="draft"]').click()),
+    () => studio.locator("#library").click().then(() => studio.locator('#libdlg [data-lib="scenes"]').click()).then(() => studio.locator("#libclose").click()),
   ];
   const actor = (async () => {
     while (!stop) {

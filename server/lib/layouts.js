@@ -58,8 +58,24 @@ export const layoutControllers = l => [...new Set([...(l.runs || []), ...(l.sect
 export class Layouts {
   constructor({ store, emit }) { this.store = store; this.emit = emit || (() => {}); }
 
-  list() {
-    return this.store.get().layouts.map(l => ({ id: l.id, name: l.name, updatedAt: l.updatedAt, controllers: layoutControllers(l) }));
+  // detail: also every run's and section's LED numbering (no drawing, no photo), so
+  // pages can number lights across layouts without loading every full layout
+  list({ detail = false } = {}) {
+    return this.store.get().layouts.map(l => {
+      const o = { id: l.id, name: l.name, updatedAt: l.updatedAt, controllers: layoutControllers(l) };
+      if (detail) {
+        o.runs = (l.runs || []).filter(Boolean).map((r, i) => ({
+          id: String(r.id ?? ""), name: typeof r.name === "string" && r.name ? r.name : `Run ${i + 1}`, controllerId: typeof r.controllerId === "string" ? r.controllerId : "",
+          start: int0(r.start, 0), count: Math.min(20000, int0(r.count, r.shape === "matrix" ? 256 : 50)), reverse: !!r.reverse,
+        }));
+        o.sections = (l.sections || []).filter(Boolean).map((x, i) => ({
+          id: String(x.id ?? ""), name: typeof x.name === "string" && x.name ? x.name : `Section ${i + 1}`, color: typeof x.color === "string" ? x.color : "#6aa8ff",
+          controllerId: typeof x.controllerId === "string" ? x.controllerId : "",
+          ranges: mergeRanges((Array.isArray(x.ranges) ? x.ranges : []).filter(r => Array.isArray(r) && r.length === 2).map(r => [int0(r[0], 0), int0(r[1], 0)])),
+        }));
+      }
+      return o;
+    });
   }
   get(id) {
     const l = this.store.get().layouts.find(x => x.id === id);
@@ -100,6 +116,7 @@ export class Layouts {
     this.emit("layouts", { id });
     return l;
   }
+  lights(controllerId) { return controllerLights(this.store.get().layouts, controllerId); }
   async remove(id) {
     await this.store.update(d => {
       const i = d.layouts.findIndex(x => x.id === id);
@@ -108,4 +125,50 @@ export class Layouts {
     });
     this.emit("layouts", { id, deleted: true });
   }
+}
+
+// ---------------------------------------------------------------- lights
+// One controller's lights across every layout: the same physical LEDs can be
+// drawn in several layouts (a front view and a side view), so LED indexes are
+// per controller, not per layout. Used by the studio (layer targets) and the
+// layout editor (next free LED, totals, overlaps).
+//   GET /api/controllers/:id/lights
+const int0 = (v, d) => (Number.isFinite(+v) && v !== null && v !== "" ? Math.max(0, Math.round(+v)) : d);
+function mergeRanges(rs) {
+  const a = rs.filter(r => r[1] > r[0]).map(r => [r[0], r[1]]).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const out = [];
+  for (const r of a) { const l = out[out.length - 1]; if (l && r[0] <= l[1]) l[1] = Math.max(l[1], r[1]); else out.push(r); }
+  return out;
+}
+export function controllerLights(layouts, controllerId) {
+  const out = { controllerId, layouts: [], used: [], total: 0, nextFree: 0, overlaps: [] };
+  const spans = [];   // [a, b, layoutId, runId]
+  for (const l of layouts) {
+    const runs = (l.runs || []).map((r, i) => ({ r, i })).filter(({ r }) => r && r.controllerId === controllerId).map(({ r, i }) => {
+      const start = int0(r.start, 0), count = Math.min(20000, int0(r.count, r.shape === "matrix" ? 256 : 50));
+      if (count > 0) spans.push([start, start + count, l.id, String(r.id ?? "")]);
+      return { id: String(r.id ?? ""), name: typeof r.name === "string" && r.name ? r.name : `Run ${i + 1}`, start, count, reverse: !!r.reverse };
+    });
+    const sections = (l.sections || []).map((s, i) => ({ s, i })).filter(({ s }) => s && s.controllerId === controllerId).map(({ s, i }) => ({
+      id: String(s.id ?? ""), name: typeof s.name === "string" && s.name ? s.name : `Section ${i + 1}`,
+      color: typeof s.color === "string" ? s.color : "#6aa8ff",
+      ranges: mergeRanges((Array.isArray(s.ranges) ? s.ranges : []).filter(r => Array.isArray(r) && r.length === 2).map(r => [int0(r[0], 0), int0(r[1], 0)])),
+    }));
+    if (runs.length || sections.length) out.layouts.push({ id: l.id, name: l.name, updatedAt: l.updatedAt, runs, sections });
+  }
+  out.used = mergeRanges(spans.map(s => [s[0], s[1]]));
+  out.total = out.used.reduce((n, [a, b]) => n + b - a, 0);
+  out.nextFree = spans.reduce((n, s) => Math.max(n, s[1]), 0);
+  // overlaps: sweep the run boundaries; every stretch covered by ≥ 2 runs
+  const cuts = [...new Set(spans.flatMap(s => [s[0], s[1]]))].sort((x, y) => x - y);
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    const a = cuts[k], b = cuts[k + 1];
+    const who = spans.filter(s => s[0] <= a && s[1] >= b);
+    if (who.length < 2) continue;
+    const runs = who.map(s => ({ layoutId: s[2], runId: s[3] }));
+    const key = JSON.stringify(runs), last = out.overlaps[out.overlaps.length - 1];
+    if (last && last.b === a && JSON.stringify(last.runs) === key) last.b = b;
+    else out.overlaps.push({ a, b, runs });
+  }
+  return out;
 }

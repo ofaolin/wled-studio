@@ -16,6 +16,13 @@
 <link rel="stylesheet" href="css/base.css">
 <link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="css/layout.css">
+<!-- the module graph, fetched in parallel instead of one import level at a time -->
+<link rel="modulepreload" href="js/layout/model.js">
+<link rel="modulepreload" href="js/layout/view.js">
+<link rel="modulepreload" href="js/layout/sources.js">
+<link rel="modulepreload" href="js/layout/templates.js">
+<link rel="modulepreload" href="js/layout/icons.js">
+<link rel="modulepreload" href="js/ui.js">
 </head>
 <body class="lp-page">
 
@@ -79,6 +86,7 @@
       <div class="tabs lp-tabs" role="tablist" aria-label="Panels">
         <button class="tab" role="tab" type="button" id="tab-runs" aria-controls="pane-runs" aria-selected="true">Runs</button>
         <button class="tab" role="tab" type="button" id="tab-sections" aria-controls="pane-sections" aria-selected="false">Sections <span class="count" id="secCount" hidden></span></button>
+        <button class="tab" role="tab" type="button" id="tab-all" aria-controls="pane-all" aria-selected="false" title="Every run and section in every layout">All</button>
         <button class="tab" role="tab" type="button" id="tab-layout" aria-controls="pane-layout" aria-selected="false">Layout</button>
       </div>
       <div class="lp-panes">
@@ -88,6 +96,9 @@
         </section>
         <section class="lp-pane" role="tabpanel" id="pane-sections" aria-labelledby="tab-sections" hidden>
           <div id="sectionsPane"></div>
+        </section>
+        <section class="lp-pane" role="tabpanel" id="pane-all" aria-labelledby="tab-all" hidden>
+          <div id="allPane"></div>
         </section>
         <section class="lp-pane" role="tabpanel" id="pane-layout" aria-labelledby="tab-layout" hidden>
           <div id="layoutPane"></div>

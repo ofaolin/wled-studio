@@ -36,7 +36,7 @@ const maxOr0 = a => a.length ? Math.max(...a) : 0;
 
 const PAGES = [
   ["dashboard", "/", () => !![...document.querySelectorAll(".ctl-card:not(.is-skeleton) .ctl-state b")].find(b => /^(On|Off)$/.test(b.textContent))],
-  ["studio", "/studio.html?c=c_roof", () => /LEDs/.test(document.querySelector("#status")?.textContent || "") && document.querySelectorAll("#layers .row").length > 0],
+  ["studio", "/studio.html?c=c_roof", () => /LEDs/.test(document.querySelector("#status")?.textContent || "") && document.querySelectorAll("#layers .lrow").length > 0],
   ["layouts", "/layout.html", () => !!window.__layoutEditor && (window.__layoutEditor.S.layout ? window.__layoutEditor.view.geom?.n > 0 : !document.querySelector("#empty")?.hidden)],
   ["schedules", "/schedules.html", () => document.querySelector("#list")?.getAttribute("aria-busy") === "false"],
   ["settings", "/settings.html", () => document.querySelector("#ctl-list")?.getAttribute("aria-busy") === "false" && !!document.querySelector(".ctl-row[data-id]")],
@@ -94,13 +94,15 @@ test("interaction latency (Event Timing) for common actions, 4× CPU", async ({ 
   await s.waitForFunction(PAGES[1][2], null, { timeout: 30000 });
   await s.waitForFunction(() => started === true, null, { timeout: 45000 });
   await sleep(1500);
-  await measure(s, "studio: + Layer", () => s.locator("#add").click());
+  await measure(s, "studio: + Layer", async () => { await s.locator("#addlayer").click(); await s.locator('#addmenu [data-add="empty"]').click(); });
+  await s.locator('.st-ptabs [data-ptab="edit"]').click();
   await measure(s, "studio: open effect picker", () => s.locator('#editor [data-act="pickfx"]').click());
   await measure(s, "studio: pick an effect", () => s.locator("#fxlist .fxi").nth(5).click());
   await s.locator("#fxdone").click();
-  await measure(s, "studio: library tab", () => s.locator('[data-lib="scenes"]').click());
-  await measure(s, "studio: open layer editor", () => s.locator('#layers .row[data-i="0"] .edit').click());
-  await s.locator("#laydone").click();
+  await measure(s, "studio: open the library", () => s.locator("#library").click());
+  await s.locator("#libclose").click();
+  await s.locator('.st-ptabs [data-ptab="layers"]').click();
+  await measure(s, "studio: select a layer", () => s.locator("#layers .lrow").last().locator(".lsw").click());
   // schedules
   const sc = await phonePage(newPage, 4);
   await sc.goto("/schedules.html");
@@ -132,7 +134,7 @@ async function fpsStudio(newPage, stack, rate) {
     const fx = ["Rainbow", "Colorloop", "Twinkle", "Fireworks", "Running", "Scanner", "Theater", "Ripple"].map(n => FX.indexOf(n)).filter(i => i > 0);
     L = fx.map((f, i) => newLayer({ start: i * 37, stop: Math.min(COUNT, i * 37 + 80), fx: f })); focus = 0; renderAll();
   });
-  await p.locator("#anim").check();
+  await p.evaluate(() => setAnimate(true));
   await sleep(1500);
   const r = await p.evaluate(() => new Promise(res => {
     let draws = 0, raf = 0, worst = 0, last = performance.now();

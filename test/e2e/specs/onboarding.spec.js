@@ -27,11 +27,14 @@ const stepIs = (page, id) => expect(page).toHaveURL(new RegExp(`setup\\.html\\?s
 const settings = () => S.stack.api("GET", "/api/settings");
 
 async function patternGroups(page, ctlId) {
-  page.on("dialog", d => d.accept());
+  if (!page.__acceptsDialogs) { page.__acceptsDialogs = true; page.on("dialog", d => d.accept()); }
   await page.goto(`/studio.html?c=${ctlId}`);
   await page.waitForFunction(() => typeof started !== "undefined" && started === true, null, { timeout: 30000 });
-  await page.locator("#openpat").click();
-  await expect(page.locator("#patdlg")).toBeVisible();
+  // the color sets of the layer editor's Pattern look
+  await page.evaluate(() => { L = [newLayer()]; renderAll(); });
+  await page.locator('#editor [data-kind="pattern"]').click();
+  await page.locator('#editor [data-pa="sets"]').click();
+  await expect(page.locator("#psetdlg")).toBeVisible();
   await expect(page.locator("#setgroups .gi").first()).toBeVisible();
   await page.waitForFunction(() => typeof setsLoaded !== "undefined" && setsLoaded === true);
   return (await page.locator("#setgroups .gi").evaluateAll(els => els.map(e => e.firstChild.textContent.trim())));
@@ -225,7 +228,7 @@ test("studio: the pattern builder lists exactly the chosen groups, no Utah by de
   const sets = await page.locator("#setlist .si .nm").allTextContents();
   expect(sets).toEqual(["Denver Broncos", "Utah Mammoth · Mountain blue & white", "Utah Mammoth · Mountain blue", "Utah Mammoth · Ice night"]);
   await page.locator('#setlist .si:has-text("Denver Broncos")').click();
-  expect(await page.evaluate(() => colors)).toEqual(ledColors(team("nfl-den")));
+  expect(await page.evaluate(() => focusLayer().pattern.colors)).toEqual(ledColors(team("nfl-den")));
   await page.screenshot({ path: path.join(SHOTS, "onboarding-11-studio-sets-1440.png") });
 
   // nothing chosen (an install that never ran setup): US defaults, no teams, no Utah

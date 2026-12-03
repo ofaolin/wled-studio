@@ -237,7 +237,7 @@ html[data-sidebar=collapsed] .sidebar .switcher-btn { width: 40px; padding: 0 0 
   .app-header .sb-theme { width: 32px; height: 32px; padding: 0; border-radius: 999px; justify-content: center; border: 1px solid var(--line); background: var(--bg-raised); color: var(--text-2); }
   .app-header .sb-theme .sb-text, .app-header .sb-theme .sb-meta { display: none; }
   .tabbar {
-    display: grid; grid-template-columns: repeat(4, 1fr);
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
     height: calc(var(--tabbar-h) + var(--sab)); padding-bottom: var(--sab);
     background: color-mix(in srgb, var(--chrome-bg) 95%, transparent); border-top: 1px solid var(--line);

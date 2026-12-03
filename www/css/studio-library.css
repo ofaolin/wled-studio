@@ -1,0 +1,108 @@
+/* WLED Studio — the saved library (Scenes · Playlists · Effects) and the
+   custom effect editor. Built by js/studio/library.js and custom-effects.js.
+   Uses the shared tokens and the studio's dialog/row styles (studio.css). */
+
+/* ---------- library window ---------- */
+.studio-page dialog.libdlg { width: min(760px, calc(100vw - 48px)); height: min(720px, calc(100dvh - 48px)); display: none; flex-direction: column; padding: 0; overflow: hidden; }
+.studio-page dialog.libdlg[open] { display: flex; }
+.libdlg .dlghead { flex: none; flex-wrap: wrap; gap: 10px; }
+.libdlg .dlgbody { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.libtabs { flex: none; }
+.libtabs button { min-height: 32px; padding: 0 14px; }
+.libtabs .libn { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--panel-3); color: var(--text-2); font-size: 11px; line-height: 18px; text-align: center; }
+.libsearch { flex: 1 1 200px; max-width: 320px; min-height: 32px; }
+
+.libsave { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.libsave input[type="text"] { flex: 1 1 200px; min-width: 0; }
+.libnote { margin: 8px 0 4px; font-size: 12px; line-height: 1.45; }
+.libbar { display: flex; align-items: center; gap: 8px; margin: 16px 0 6px; }
+.libbar:first-child { margin-top: 0; }
+.libsub { margin: 10px 0 2px; font-size: 11px; }
+.libempty { padding: 14px 4px; text-align: center; }
+
+.liblist { display: grid; gap: 2px; }
+.librow { flex-wrap: wrap; row-gap: 4px; border: 1px solid transparent; }
+.librow .nm { flex: 1 1 140px; font-weight: 500; }
+.librow .meta { flex: 0 1 auto; }
+.libacts { display: flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
+.studio-page .libacts select.mv { width: auto !important; min-width: 0; max-width: 140px; flex: none; padding-right: 22px; }
+.studio-page .libacts select.mv[data-act="more"] { width: 52px !important; max-width: 52px; flex: none; text-align: center; }
+.librow .playing { flex: none; padding: 1px 7px; border-radius: 9px; font-size: 11px; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line); }
+.librow .dcols i:empty { background: var(--panel-3); }
+.liblist .row { background: var(--panel-2); }
+.liblist .row:hover { border-color: var(--line-strong); background: var(--panel-2); }
+.liblist .row.focus { background: var(--accent-soft); border-color: var(--accent-line); }
+
+/* playlists: the list, and the editor shown only while making / changing one */
+.plempty { margin-top: 8px; border: 1px dashed var(--line-strong); border-radius: var(--r); background: var(--panel-2); }
+.plempty .empty-art svg { width: 48px; height: 48px; }
+.pledit { display: grid; gap: 10px; }
+.pledit[hidden] { display: none; }
+.pled-head { display: flex; align-items: center; gap: 10px; }
+.pled-head b { font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.libdlg .pl-head, .libdlg .pl-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) 72px 72px 32px; gap: 6px; align-items: center; }
+.libdlg .pl-head { margin-top: 2px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+.libdlg .pl-head span:nth-child(3), .libdlg .pl-head span:nth-child(4) { text-align: center; }
+.plrows { display: grid; gap: 4px; }
+.libdlg .pl-row { padding: 4px; border-radius: var(--r-sm); background: var(--panel-2); border: 1px solid var(--line); transition: transform .12s ease; }
+.libdlg .pl-row select, .libdlg .pl-row input { width: 100%; min-width: 0; }
+.libdlg .pl-row input[type="number"] { text-align: center; }
+.plrows.sorting .pl-row { user-select: none; }
+.libdlg .pl-row.dragging { transition: none; position: relative; z-index: 2; box-shadow: var(--shadow); border-color: var(--accent-line); background: var(--panel); }
+.studio-page .plgrip { display: grid; place-items: center; width: 28px; min-height: 32px; padding: 0; border: none; background: none; color: var(--dim); cursor: grab; touch-action: none; border-radius: var(--r-sm); }
+.studio-page .plgrip:hover, .plgrip:focus-visible { color: var(--text); background: var(--panel-3); }
+.plrows.sorting .plgrip { cursor: grabbing; }
+.pltotal { margin-left: 8px; font-size: 12px; }
+.plopts { flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.plopts select { max-width: 220px; }
+.plopts [hidden] { display: none; }
+.pled-foot { padding-top: 10px; border-top: 1px solid var(--line); }
+
+/* Apply… chooser */
+.studio-page dialog.applydlg { width: min(440px, calc(100vw - 32px)); max-height: min(620px, calc(100dvh - 32px)); padding: 0; display: none; flex-direction: column; overflow: hidden; }
+.studio-page dialog.applydlg[open] { display: flex; }
+.applydlg .dlgbody { flex: 1; min-height: 0; overflow: auto; }
+.aplabel { margin: 4px 0 6px; }
+.aplabel[hidden] { display: none; }
+.aplayers { display: grid; gap: 4px; margin-bottom: 12px; }
+.aprow { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 10px; border-radius: var(--r-sm); background: var(--panel-2); border: 1px solid var(--line); cursor: pointer; }
+.aprow:has(input:checked) { background: var(--accent-soft); border-color: var(--accent-line); }
+.aprow.off .nm { color: var(--dim); }
+.aprow .lsw { flex: none; width: 18px; height: 18px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
+.aprow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.aprow .meta { flex: none; font-size: 12px; color: var(--dim); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apnew { display: flex; flex-wrap: wrap; gap: 6px; }
+.apnew [hidden] { display: none; }
+.apnote { color: var(--warn); font-size: 12px; margin: 10px 0 0; }
+.apnote:empty { display: none; }
+.apfoot { display: flex; align-items: center; gap: 8px; padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+
+.libfxprev { display: block; width: 100%; height: 22px; border-radius: var(--r-sm); margin-top: 4px; }
+.libfxprev[hidden] { display: none; }
+
+/* ---------- custom effect editor ---------- */
+.effdlg .efffor { margin-left: 4px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.effdlg .efffoot { position: sticky; bottom: 0; margin: 14px -16px 0; padding: 10px 16px 14px; background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 8px; z-index: 1; }
+.effdlg .efffoot .inl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.effdlg .efffoot input[type="text"] { flex: 1 1 200px; min-width: 0; }
+.effmsg { color: var(--warn); font-size: 12px; margin-top: 8px; line-height: 1.4; }
+.effmsg:empty { display: none; }
+#cvEff, #cvEffBlock { display: block; width: 100%; border-radius: var(--r-sm); }
+
+@media (max-width: 760px) {
+  .studio-page dialog.libdlg { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; border: none; }
+  .libsearch { order: 3; flex-basis: 100%; max-width: none; }
+  .libtabs { flex: 1 1 0; min-width: 0; display: flex; } .libtabs button { flex: 1 1 0; min-width: 0; padding: 0 6px; min-height: 40px; }
+  .libtabs .libn { margin-left: 2px; }
+  .libdlg .dlghead > .grow { display: none; }
+  .libacts { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  .studio-page .libacts select.mv { max-width: none; flex: 1 1 90px; }
+  .studio-page .libacts select.mv[data-act="more"] { flex: none; max-width: 52px; }
+  .studio-page dialog.applydlg { margin: auto; width: calc(100vw - 24px); height: fit-content; min-height: 0; max-height: calc(100dvh - 24px); border-radius: var(--r-lg); border: 1px solid var(--line); }
+  .libacts .mini, .libacts select.mini { min-height: 36px; }
+  .effdlg .efffoot { bottom: 0; margin: 14px -10px 0; padding: 10px; }
+  .libdlg .pl-head, .libdlg .pl-row { grid-template-columns: 28px minmax(0, 1fr) 54px 54px 36px; gap: 4px; }
+  .libdlg .pl-row input, .libdlg .pl-row select { min-height: 38px; }
+  .studio-page .plgrip { min-height: 40px; }
+  .pled-foot { position: sticky; bottom: -12px; background: var(--panel); padding-bottom: 12px; }
+}

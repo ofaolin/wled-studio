@@ -26,8 +26,12 @@ import { onConnection } from "./sse.js";
 import { api } from "./api.js";
 import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
 
+// the Studio link goes straight back to the controller used last (studio.html alone picks one too)
+const lastStudioHref = () => { let c = null; try { c = localStorage.getItem("wledStudio:lastStudio"); } catch {} return c ? "studio.html?c=" + encodeURIComponent(c) : "studio.html"; };
+const navHref = (k, href) => (k === "studio" ? lastStudioHref() : href);
 const NAV = [
   ["dashboard", "Dashboard", "index.html", "house"],
+  ["studio", "Studio", "studio.html", "palette"],     // studio.html without ?c= opens the controller you used last
   ["layouts", "Layouts", "layout.html", "layout"],
   ["schedules", "Schedules", "schedules.html", "clock"],
   ["settings", "Settings", "settings.html", "settings"],
@@ -48,7 +52,7 @@ export function mountShell({ page = "", title = "", subtitle = "", actions = nul
   const side = h("nav", { class: "sidebar", id: "app-sidebar", "aria-label": "Main" });
   side.innerHTML = `
     <div class="sb-head">${brand}</div>
-    <div class="sb-section">${NAV.map(([k, label, href, ic]) =>
+    <div class="sb-section">${NAV.map(([k, label, href0, ic], _, __, href = navHref(k, href0)) =>
       `<a class="sb-item" href="${href}" data-sb-tip="${label}"${k === page ? ' aria-current="page"' : ""}>${icon(ic)}<span class="sb-text">${label}</span></a>`).join("")}</div>
     <div class="sb-section sb-ctx" hidden><span class="sb-label" aria-hidden="true">Controller</span></div>
     <div class="sb-foot"></div>`;
@@ -64,7 +68,7 @@ export function mountShell({ page = "", title = "", subtitle = "", actions = nul
 
   // phone tab bar
   const tabbar = h("nav", { class: "tabbar", "aria-label": "Main" });
-  tabbar.innerHTML = NAV.map(([k, label, href, ic]) =>
+  tabbar.innerHTML = NAV.map(([k, label, href0, ic], _, __, href = navHref(k, href0)) =>
     `<a class="tab-link" href="${href}"${k === page ? ' aria-current="page"' : ""}><span class="tab-ind"></span>${icon(ic, { size: 16 })}<span>${label}</span></a>`).join("");
   document.body.append(tabbar);
 

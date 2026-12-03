@@ -16,6 +16,11 @@ const savedScene = (page, n) => expect(page.locator("#status")).toHaveText(`Save
 
 test.beforeAll(async ({ stack }) => { await stack.heal(); });
 
+async function openScenes(p) {
+  if (!(await p.locator("#libdlg").isVisible().catch(() => false))) await p.locator("#library").click();
+  await p.locator('#libdlg [data-lib="scenes"]').click();
+}
+
 test("two devices save scenes at the same moment: both kept, presets.json valid", async ({ newPage, stack }) => {
   test.setTimeout(180000);
   const a = await newPage(), b = await newPage();
@@ -24,7 +29,7 @@ test("two devices save scenes at the same moment: both kept, presets.json valid"
     const na = `Dev A ${round}`, nb = `Dev B ${round}`;
     for (const [p, n, c] of [[a, na, [255, 0, round * 40]], [b, nb, [0, 255, round * 40]]]) {
       await p.evaluate(col => { L = [newLayer({ col: [col] })]; focus = 0; renderAll(); changed(); }, c);
-      await p.locator('[data-lib="scenes"]').click();
+      await openScenes(p);
       await p.locator("#scname").fill(n);
     }
     await Promise.all([a.locator("#scsave").click(), b.locator("#scsave").click()]);
@@ -43,8 +48,8 @@ test("two devices save scenes at the same moment: both kept, presets.json valid"
   // both devices end up showing every scene (they reread presets after writes)
   await b.reload();
   await studio(b, stack);
-  await b.locator('[data-lib="scenes"]').click();
-  await expect(b.locator("#scenes .row .nm", { hasText: /^Dev A 2$/ })).toBeVisible();
+  await openScenes(b);
+  await expect(b.locator("#scenes .librow .nm", { hasText: /^Dev A 2$/ })).toBeVisible();
 });
 
 test("two devices favorite different effects at once: both kept in the studio file", async ({ newPage, stack }) => {
@@ -70,22 +75,18 @@ test("a device saving a custom effect while another saves a scene: nothing lost"
   test.setTimeout(180000);
   const a = await newPage(), b = await newPage();
   await Promise.all([studio(a, stack), studio(b, stack)]);
-  await a.locator("#openeff").click();
+  // custom effects are kept by the studio server; the scene goes to the controller under its lock
+  await a.evaluate(() => openEffectEditor({}));
   await a.locator("#effname").fill("Race Effect");
   await a.locator("#e-block").fill("4"); await a.locator("#e-block").press("Tab");
-  await b.locator('[data-lib="scenes"]').click();
+  await openScenes(b);
   await b.locator("#scname").fill("Race Scene");
   await Promise.all([a.locator("#effsave").click(), b.locator("#scsave").click()]);
-  await Promise.all([
-    expect(a.locator("#status")).toContainText("Saved Race Effect", { timeout: 90000 }),
-    savedScene(b, "Race Scene"),
-  ]);
+  await savedScene(b, "Race Scene");
+  await until(async () => (await stack.api("GET", "/api/effects")).effects.some(e => e.name === "Race Effect"), { message: "effect in the studio library" });
   const file = await presetsOk(stack, KEY);
   const names = Object.values(file).map(v => v.n);
   expect(names).toContain("Race Scene");
-  expect(names).toContain("Race Effect");
-  const pl = Object.values(file).find(v => v.n === "Race Effect");
-  for (const id of pl.playlist.ps) expect(file[id]?.n).toMatch(/^Race Effect · /);
   for (const n of ["Dev A 0", "Dev B 2"]) expect(names).toContain(n);   // earlier writes survive
 });
 

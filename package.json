@@ -9,6 +9,6 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node server/dev.js",
-    "test": "node --test server/test/*.test.js"
+    "test": "node --test server/test/*.test.js test/studio/*.test.js"
   }
 }

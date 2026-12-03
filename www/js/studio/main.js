@@ -20,7 +20,7 @@ function syncScrollLock() {
 const dlgObserver = new MutationObserver(syncScrollLock);
 document.querySelectorAll("dialog").forEach(d => dlgObserver.observe(d, { attributes: true, attributeFilter: ["open"] }));
 
-// ---------- header & send bar ----------
+// ---------- header ----------
 function renderPower() {
   const b = $("#power"); b.classList.toggle("on", power); b.setAttribute("aria-pressed", String(!!power));
   b.innerHTML = POWER_ICON + `<span>${power ? "On" : "Off"}</span>`;
@@ -30,33 +30,17 @@ $("#power").onclick = async () => { try { await api("/json/state", { on: !power 
 let briT;
 $("#bri").oninput = e => { clearTimeout(briT); briT = setTimeout(() => api("/json/state", { bri: +e.target.value }).catch(() => {}), 80); };
 $("#tt").onchange = e => api("/json/state", { transition: Math.round((+e.target.value || 0) * 10) }).catch(() => {});
-$("#send").onclick = send;
-$("#auto").onchange = e => { autoSend = e.target.checked; if (autoSend && dirty) send(); renderSendState(); };
-$("#undo").onclick = undo;
-$("#grab").onclick = async () => { if (!confirmDiscard()) return; mark(true); await importState(); status("Your build now matches the lights"); };
-addEventListener("keydown", e => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "z" && !e.shiftKey && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); undo(); }
-});
 addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
 
 // ---------- startup ----------
-function renderAll() { renderList(); renderEditor(); drawBuild(); renderDraft(); }
-async function importState() {
-  const st = await api("/json/state");
-  L = (st.seg || []).filter(s => s.stop > s.start).map(norm);
-  devSegs = (st.seg || []).length;
-  focus = clamp(st.mainseg ?? 0, 0, Math.max(0, L.length - 1)); checked.clear();
-  power = st.on; $("#bri").value = st.bri; $("#tt").value = (st.transition ?? 7) / 10; renderPower(); setPlaying(st.on ? st.pl : -1);
-  dirty = false; sentSnap = L.map(x => JSON.stringify(x)); renderSendState(); renderAll();
-}
 async function start() {
   showStartupError(null);
-  renderPaints(); renderCells(); connectWs();
+  connectWs();
   try {
     const info = await api("/json/info");
     renderPowerChip(info);
     COUNT = info.leds.count; MAXSEG = info.leds.maxseg || 32;
-    document.title = (info.name ? info.name + " · " : "") + "WLED Studio";
+    document.title = (info.name ? info.name + " · " : "") + "Studio · WLED Studio";
     // effect + palette names and settings: from the cache unless the firmware changed
     const key = [info.ver, info.vid, info.fxcount, info.palcount].join("|");
     let meta = cache.meta && cache.meta.key === key && cache.meta.eff ? cache.meta : null;
@@ -68,23 +52,19 @@ async function start() {
     if (meta.palx) { simPalx = meta.palx; WledSim.setPalettes(meta.palx); }
     if (cache.presets) presets = cache.presets;          // last seen; refreshed below before any save
     if (cache.store) store = normStore(cache.store);
-    const savedDraft = cache.draft, savedEff = cache.eff;
+    const savedDraft = cache.draft;
     lastPmt = info.fs?.pmt ?? null;
     await importState();
-    if (savedDraft?.dirty && savedDraft.L?.length) {
-      L = savedDraft.L.map(norm); focus = clamp(savedDraft.focus || 0, 0, L.length - 1);
-      dirty = true; renderAll(); renderSendState();
-    }
-    if (savedEff && !savedEff.pl && savedEff.frames?.length) eff = { ...effDefault(), ...savedEff };
-    renderCells(); renderStoreViews();
-    status(savedDraft?.dirty && savedDraft.L?.length ? "Restored your unsent draft from last time. Send to lights when ready, or Copy lights to start over" : `${info.name || "WLED"} · ${COUNT} LEDs · WLED ${info.ver}`);
+    const restored = typeof restoreDraft === "function" ? restoreDraft(savedDraft) : false;
+    renderStoreViews();
+    status(restored ? "Restored your unsent draft from last time. Send to lights when ready, or Copy lights to start over" : `${info.name || "WLED"} · ${COUNT} LEDs · WLED ${info.ver}`);
     // the rest, in the background (still one request at a time)
     const okStore = await loadStore();
-    await loadPresets();
+    if (typeof loadPresets === "function") await loadPresets();
     renderStoreViews();
     if (!okStore) status("Couldn't load favorites/folders from the controller; showing the last ones seen", true);
     try { const cfg = await api("/cfg.json"); const g = cfg.light?.gc?.col || 1; if (g !== cache.gamma) { setGamma(g); cacheSet("gamma", g); drawBuild(); } } catch {}
-    if (!meta.palx) await loadPalettes(meta);
+    if (!meta.palx && typeof loadPalettes === "function") await loadPalettes(meta);
     started = true;
   } catch (e) {
     if (e.poweredOff) { setPoweredOff(true); return; }
@@ -154,45 +134,6 @@ $("#startup-power")?.addEventListener("click", async e => {
   finally { b.removeAttribute("aria-busy"); b.disabled = false; }
 });
 
-// The build, for the embedded layout view (www/js/layout/ attaches to #studio-layout):
-//   studioBuild.getLayers()  → copy of the layers (WLED segments: start/stop/grp/spc/of/col/fx/…)
-//   studioBuild.count        → LEDs on the controller
-//   studioBuild.onChange(fn) → called (rAF-batched) whenever the build changes; returns an unsubscribe
-//   studioBuild.colors(tSec?) → [[r,g,b]|null] per LED as the build strip shows it (gamma applied)
-//   studioBuild.live()       → latest live-view RGB bytes from the lights (Uint8Array) or null
-//   studioBuild.onLive(fn)   → called on each live frame
-//   studioBuild.controllerId, studioBuild.mount (the element to render into)
-//   studioBuild.replaceLayers(list) → replace the build (undoable); .maxseg; .status(msg, err)
-const buildListeners = new Set(), liveListeners = new Set();
-function notifyBuild() { for (const fn of buildListeners) { try { fn(window.studioBuild); } catch (e) { console.warn(e); } } }
-function notifyLive() { for (const fn of liveListeners) { try { fn(frame); } catch (e) { console.warn(e); } } }
-window.studioBuild = {
-  getLayers: () => structuredClone(L),
-  get count() { return COUNT; },
-  get focus() { return focus; },
-  get animating() { return animate || !!effPrev; },
-  controllerId: CID,
-  mount: $("#studio-layout"),
-  onChange(fn) { buildListeners.add(fn); return () => buildListeners.delete(fn); },
-  onLive(fn) { liveListeners.add(fn); return () => liveListeners.delete(fn); },
-  live: () => frame,
-  get maxseg() { return MAXSEG; },
-  get ready() { return !!COUNT; },
-  /** replace every layer (undoable): [{ n, start, stop, col: [[r,g,b]] , ... }] */
-  replaceLayers(list) {
-    mark(true);
-    L = list.map(o => newLayer(o)); focus = 0; checked.clear();
-    renderAll(); changed();
-  },
-  status: (msg, err) => status(msg, err),
-  colors(t) {
-    if (!COUNT) return [];
-    if (effPrev) { const mix = effMixer(effPrev.e, (performance.now() - effPrev.t0) / 1000)[2], P = effPrev.e.block + effPrev.e.gap; return Array.from({ length: COUNT }, (_, p) => gam(mix(p % P))); }
-    if (animate) { const fr = WledSim.render(L, COUNT, t ?? (performance.now() - t0) / 1000); return fr.map(c => c && gam(c)); }
-    return Array.from({ length: COUNT }, (_, p) => gam(buildColorAt(p)));
-  },
-};
-
 // Real WLED effect previews: the wasm engine replaces window.WledSim when it's available.
 // Loaded guarded: effects.js (already loaded) stays the fallback.
 async function loadWasmSim() {
@@ -215,7 +156,9 @@ let CTL_NAME = qhost || "", CTL_UNKNOWN = false;
     try {
       const r = await fetch("/api/controllers"); const d = await r.json();
       const list = (d.controllers || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      location.replace(list.length ? "studio.html?c=" + encodeURIComponent(list[0].id) : "index.html");
+      let last = null; try { last = localStorage.getItem("wledStudio:lastStudio"); } catch {}
+      const pick = list.find(c => c.id === last) || list[0];
+      location.replace(pick ? "studio.html?c=" + encodeURIComponent(pick.id) : "index.html");
     } catch { location.replace("index.html"); }
     return;
   }
@@ -224,6 +167,7 @@ let CTL_NAME = qhost || "", CTL_UNKNOWN = false;
       const r = await fetch("/api/controllers"); const d = await r.json();
       const c = (d.controllers || []).find(x => x.id === CID);
       if (c) {
+        try { localStorage.setItem("wledStudio:lastStudio", c.id); } catch {}   // the sidebar's Studio link comes back here
         CTL_NAME = c.name; CTL_NAME_EL.textContent = c.name;
         document.documentElement.style.setProperty("--ctl", c.color || "#6aa8ff");
         $("#wledui").href = "http://" + c.host + "/";

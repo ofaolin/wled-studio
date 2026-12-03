@@ -308,3 +308,28 @@
   .lp-trace-foot .btn-ghost { padding: 0 10px; }
 }
 @media (prefers-reduced-motion: reduce) { .lp-panel { transition: none; } .lp-save i { animation: none !important; } }
+
+/* one controller's lights across layouts ------------------------------- */
+.lp-totals { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
+.lp-total { display: grid; grid-template-columns: 10px auto 1fr; grid-template-areas: "dot name nums" ". sub sub"; align-items: center; column-gap: 8px; row-gap: 1px;
+  font-size: var(--fs-sm); background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 10px; }
+.lp-total .lp-run-dot { grid-area: dot; width: 10px; height: 10px; background: var(--c); box-shadow: 0 0 6px var(--c); }
+.lp-total b { grid-area: name; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-total > span:first-of-type { grid-area: nums; justify-self: end; font-variant-numeric: tabular-nums; }
+.lp-total > span:last-of-type { grid-area: sub; font-size: var(--fs-xs); }
+.lp-total .warn { color: var(--warn-fg); }
+.lp-overlap { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-sm); color: var(--text-2, var(--text));
+  background: var(--warn-soft, var(--bg-raised)); border: 1px solid var(--warn-line, var(--line)); border-radius: var(--r); padding: 8px 10px; }
+.lp-overlap .icon { color: var(--warn); flex: none; margin-top: 2px; }
+.lp-overlap .xs { margin-top: 4px; }
+.lp-quick { display: flex; flex-direction: column; gap: 6px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s2) var(--s3); }
+.lp-quick-row { display: flex; gap: 6px; align-items: center; }
+.lp-quick-row .select { flex: 1; min-width: 0; height: 32px; }
+.lp-all-group { border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s2); display: flex; flex-direction: column; gap: 2px; }
+.lp-all-group[data-current="true"] { border-color: var(--accent-line); }
+.lp-all-head { display: flex; align-items: center; gap: 8px; padding: 2px 4px 4px; }
+.lp-all-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-all-sub { font-size: var(--fs-xs); color: var(--dim); text-transform: uppercase; letter-spacing: .05em; padding: 6px 4px 2px; }
+.lp-all-item { width: 100%; text-align: left; }
+.lp-run .lp-sec-dot { border-radius: 2px; }
+.lp-all-item .lp-run-meta { white-space: normal; text-align: right; max-width: 60%; }

@@ -42,9 +42,13 @@ const DEFAULTS = {
   panZoom: true, dragPan: true, showPaths: true, showBackground: true, labels: false, grid: 0, showCanvas: false,
   controllerColors: {}, designColor: null, blueprint: false, itemLabels: null, onOverlay: null, onGesture: null, onViewChange: null,
   bg: undefined, padding: 28, minScale: 0.02, maxScale: 40,
+  minBulbPx: 1.2,                  // smallest bulb radius on screen (the studio uses more, so painted bulbs stay visible)
+  maxDpr: 2,                       // backing-store resolution cap: 3× phones draw at 2× (≈2.25× fewer pixels to fill and
+                                   // composite every frame; soft glowing bulbs look the same)
 };
 const SPRITE = 32;                 // glow sprite size (px)
-const GLOW_RES = 0.5;              // glow layer resolution (× CSS px)
+const GLOW_RES = 0.5;
+const FRAME_MS = 32;               // live/preview frames redraw at most ~30 fps              // glow layer resolution (× CSS px)
 /** Theme tokens (CSS custom property → fallback: the dark look). */
 export const CANVAS_TOKENS = Object.freeze({
   bg: ["--canvas-bg", "#0c0e13"], line: ["--canvas-line", "#2a303c"], frame: ["--canvas-frame", "#2a303c"],
@@ -114,7 +118,7 @@ export class LayoutView {
   /** Feed one controller's RGB bytes. `ledCount` = the controller's LED count (frames may be shorter: downsampled). */
   setFrame(controllerId, rgb, ledCount = 0) {
     this.frames.set(controllerId, { rgb, ledCount: ledCount || rgb.length / 3, at: performance.now() });
-    if (this.mode !== "off") this.invalidate();
+    if (this.mode !== "off") this._invalidateFrame();
   }
   clearFrames(controllerId) { if (controllerId) this.frames.delete(controllerId); else this.frames.clear(); this.invalidate(); }
   setMode(mode) {
@@ -160,7 +164,7 @@ export class LayoutView {
   startPan(e) { this._pan = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { this.canvas.setPointerCapture(e.pointerId); } catch {} this.opts.onGesture?.(); this.canvas.style.cursor = "grabbing"; }
   get panning() { return !!this._pan || this._pointers.size > 1; }
   destroy() {
-    cancelAnimationFrame(this._raf);
+    cancelAnimationFrame(this._raf); clearTimeout(this._frameT);
     for (const [t, ev, fn, o] of this._listeners) t.removeEventListener(ev, fn, o);
     this._ro?.disconnect(); this._io?.disconnect();
     if (this.canvas.parentElement === this.el && this.el !== this.canvas) this.canvas.remove();
@@ -201,7 +205,18 @@ export class LayoutView {
   _invalidateStatic() { this._staticDirty = true; this.invalidate(); }
   _schedule() {
     if (this._raf || !this._visible) return;
+    clearTimeout(this._frameT); this._frameT = 0;
     this._raf = requestAnimationFrame(() => { this._raf = 0; if (this._dirty) this.draw(); });
+  }
+  // New LED colors: redraw at most ~30 times a second. Several controllers each sending ~20
+  // frames/s would otherwise redraw on nearly every display frame; pan/zoom/overlay changes
+  // (invalidate) still draw on the very next frame.
+  _invalidateFrame() {
+    this._dirty = true;
+    if (this._raf || this._frameT || !this._visible) return;
+    const wait = (this._lastDraw || 0) + FRAME_MS - performance.now();
+    if (wait <= 0) return this._schedule();
+    this._frameT = setTimeout(() => { this._frameT = 0; if (this._dirty) this._schedule(); }, wait);
   }
   _on(t, ev, fn, o) { t.addEventListener(ev, fn, o); this._listeners.push([t, ev, fn, o]); }
   _bind() {
@@ -231,7 +246,7 @@ export class LayoutView {
   _setVisible(v) { this._visible = v; if (v) { this._dirty = true; this._schedule(); } }
   _resize() {
     const r = this.el.getBoundingClientRect();
-    const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height)), dpr = Math.min(3, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height)), dpr = Math.min(this.opts.maxDpr || 3, window.devicePixelRatio || 1);
     if (w === this.w && h === this.h && dpr === this.dpr) return;
     const ow = this.w, oh = this.h;
     this.w = w; this.h = h; this.dpr = dpr;
@@ -428,13 +443,17 @@ export class LayoutView {
       let x = 0, y = -Infinity, best = -Infinity;
       for (const [cx, cy] of it.corners) { const [sx, sy] = this.toScreen(cx, cy); y = Math.max(y, sy); if (sy - sx > best) { best = sy - sx; x = sx; } }
       if (!Number.isFinite(x)) continue;
-      const text = String(it.text).toUpperCase(), tw = ctx.measureText(text).width;
-      x = Math.round(Math.max(6, Math.min(this.w - tw - 12, x)));
+      const text = String(it.text).toUpperCase();
+      // label widths only change with the text (font is fixed): measure once, not every frame
+      const wc = this._labelW || (this._labelW = new Map());
+      let tw = wc.get(text);
+      if (tw === undefined) { tw = ctx.measureText(text).width; if (wc.size > 500) wc.clear(); wc.set(text, tw); }
+      x = Math.round(Math.max(6, Math.min(this.w - tw - 16, x)));
       y = Math.round(Math.max(4, Math.min(this.h - 16, y + 8)));
       ctx.globalAlpha = 0.6; ctx.fillStyle = this.theme.select;
-      ctx.fillRect(x, y - 3, 1, 13); ctx.fillRect(x, y + 9, 7, 1);
+      ctx.fillRect(x, y - 3, 1, 14); ctx.fillRect(x, y + 10, 5, 1);
       ctx.globalAlpha = 0.85; ctx.fillStyle = this.theme.labelFg;
-      ctx.fillText(text, x + 6, y);
+      ctx.fillText(text, x + 9, y + 1);
       ctx.globalAlpha = 1;
     }
     if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
@@ -458,6 +477,7 @@ export class LayoutView {
   /** Render now (normally called from rAF). */
   draw() {
     const t0 = performance.now();
+    this._lastDraw = t0;
     this._dirty = false;
     const ctx = this.ctx, dpr = this.dpr;
     if (this._staticDirty) { this._drawStatic(); this._staticDirty = false; }
@@ -489,7 +509,7 @@ export class LayoutView {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     for (let i = 0; i < g.n; i++) {
       const sx = g.x[i] * s + tx, sy = g.y[i] * s + ty;
-      const rad = Math.max(1.2, g.size[i] * s * 0.5);
+      const rad = Math.max(this.opts.minBulbPx, g.size[i] * s * 0.5);
       const reach = lit ? rad * 3.2 : rad;
       if (sx < -reach || sy < -reach || sx > W + reach || sy > H + reach) continue;
       let r, gg, b, on = true;

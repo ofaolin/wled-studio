@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { JsonFile, cleanTmp } from "./store.js";
 import { createLogger } from "./logger.js";
-import { HttpError, sendJson, sendError, readJson } from "./http-util.js";
+import { HttpError, sendJson, sendJsonFor, sendError, readJson } from "./http-util.js";
 import { Controllers, isId, normalizeHost } from "./controllers.js";
 import { proxyHttp, ControllerLink } from "./proxy.js";
 import { proxyWebSocket, rejectUpgrade } from "./ws-proxy.js";
@@ -17,6 +17,7 @@ import { EventLog } from "./eventlog.js";
 import { SseHub } from "./sse.js";
 import { Layouts, MAX_LAYOUT_BYTES } from "./layouts.js";
 import { Views, MAX_VIEW_BYTES } from "./views.js";
+import { Effects, MAX_EFFECT_BYTES } from "./effects.js";
 import { createStatic } from "./static.js";
 import { discover as mdnsDiscover } from "./mdns.js";
 
@@ -89,6 +90,7 @@ export function createApp(opts = {}) {
     layouts: new JsonFile(file("layouts.json"), { layouts: [] }, { log }).load(),
     devices: new JsonFile(file("devices.json"), { devices: [] }, { log }).load(),
     views: new JsonFile(file("views.json"), { views: [] }, { log }).load(),
+    effects: new JsonFile(file("effects.json"), { effects: [] }, { log }).load(),
   };
   for (const [k, s] of Object.entries(stores)) {
     const key = k === "settings" ? null : k;
@@ -124,6 +126,7 @@ export function createApp(opts = {}) {
     pollMs: o.pollMs, activePollMs: o.activePollMs, haPollMs: o.haPollMs, bootPollMs: o.bootPollMs,
   });
   const layouts = new Layouts({ store: stores.layouts, emit });
+  const effects = new Effects({ store: stores.effects, emit });
   const views = new Views({ store: stores.views, emit, layoutExists: id => stores.layouts.get().layouts.some(l => l.id === id) });
   devices = new Devices({ store: stores.devices, live, ha: () => haClient, emit, log, activity: e => events.add(e) });
 
@@ -293,6 +296,8 @@ export function createApp(opts = {}) {
     const [a, b, c] = seg;
     const body = () => readJson(req, JSON_LIMIT);
     const ok = data => sendJson(res, 200, data);
+    // GETs that change rarely: gzipped, ETag + 304 (see sendJsonFor)
+    const okc = (data, o = {}) => sendJsonFor(req, res, 200, data, { etag: "auto", ...o });
     const notAllowed = () => { throw new HttpError(405, `${m} not allowed here`); };
 
     if ((a === "health" || a === "events") && seg.length === 1 && m !== "GET" && m !== "HEAD") return notAllowed();
@@ -329,6 +334,11 @@ export function createApp(opts = {}) {
           return ok({ ok: true });
         }
         return notAllowed();
+      }
+      if (c === "lights" && seg.length === 3) {
+        if (m !== "GET") return notAllowed();
+        controllers.must(b);
+        return okc(layouts.lights(b));
       }
       if (c === "status" && seg.length === 3 && m === "GET") {
         controllers.must(b);
@@ -496,12 +506,18 @@ export function createApp(opts = {}) {
 
     if (a === "layouts") {
       if (seg.length === 1) {
-        if (m === "GET") return ok({ layouts: layouts.list() });
+        if (m === "GET") return okc({ layouts: layouts.list({ detail: !!url.searchParams.get("detail") }) });
         if (m === "POST") return sendJson(res, 201, await layouts.create(await readJson(req, MAX_LAYOUT_BYTES)));
         return notAllowed();
       }
       if (seg.length === 2) {
-        if (m === "GET") return ok(layouts.get(b));
+        if (m === "GET") {
+          // ?bg=0: geometry only (background: null) for views that never draw the photo (the studio)
+          const l = layouts.get(b), noBg = url.searchParams.get("bg") === "0";
+          const v = `${l.updatedAt}${noBg ? "-nobg" : ""}`;
+          return sendJsonFor(req, res, 200, noBg && l.background ? { ...l, background: null } : l,
+            { etag: `W/"${v}"`, cacheKey: `layout:${b}:${v}` });
+        }
         if (m === "PUT") {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
           return ok(await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
@@ -515,13 +531,30 @@ export function createApp(opts = {}) {
       }
     }
 
-    if (a === "views") {
+    if (a === "effects") {
       if (seg.length === 1) {
-        if (m === "GET") return ok({ views: views.list() });
+        if (m === "GET") return okc({ effects: effects.list() });
+        if (m === "POST") return sendJson(res, 201, await effects.create(await readJson(req, MAX_EFFECT_BYTES)));
         return notAllowed();
       }
       if (seg.length === 2) {
-        if (m === "GET") return ok(views.get(b));
+        if (m === "GET") return okc(effects.get(b));
+        if (m === "PUT") {
+          const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
+          return ok(await effects.put(b, await readJson(req, MAX_EFFECT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
+        }
+        if (m === "DELETE") { await effects.remove(b); return ok({ ok: true }); }
+        return notAllowed();
+      }
+    }
+
+    if (a === "views") {
+      if (seg.length === 1) {
+        if (m === "GET") return okc({ views: views.list() });
+        return notAllowed();
+      }
+      if (seg.length === 2) {
+        if (m === "GET") return okc(views.get(b));
         if (m === "PUT") {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
           const inm = String(req.headers["if-none-match"] || "").trim() === "*";
@@ -601,7 +634,7 @@ export function createApp(opts = {}) {
 
   let closing = null;
   const app = {
-    server, stores, controllers, devices, live, scheduler, sse, events, layouts, views, version, seeding, options: o,
+    server, stores, controllers, devices, live, scheduler, sse, events, layouts, views, effects, version, seeding, options: o,
     get ha() { return haClient; },
     async listen(port = 8080, host) {
       await seeding;

@@ -69,6 +69,16 @@ const ctrl = id => S.controllers.find(c => c.id === id);
 const ctrlName = id => ctrl(id)?.name || (id ? "Unknown controller" : "No controller");
 const ctrlColors = () => Object.fromEntries(S.controllers.map(c => [c.id, c.color || "#6aa8ff"]));
 const ledCountOf = id => S.status[id]?.info?.leds?.count || 0;
+// LED numbers belong to the controller, not the layout: the same controller's
+// lights drawn in several layouts are one set. Every layout's runs/sections
+// (summaries from /api/layouts?detail=1), with the open one as being edited.
+const allLayouts = (cur = S.layout) => {
+  const out = S.list.map(x => (cur && x.id === cur.id ? cur : x));
+  if (cur && !S.list.some(x => x.id === cur.id)) out.push(cur);
+  return out;
+};
+/** Next free LED on a controller across every layout (ignoring one run). */
+const nextFree = (cid, exclude = null, cur = S.layout) => (cid ? M.nextFreeAcross(allLayouts(cur), cid, { exclude }) : 0);
 
 // ------------------------------------------------------------ shell
 async function mountShell() {
@@ -88,7 +98,7 @@ let view;
 const geom = () => view.geom;
 function setupView() {
   view = new LayoutView($("#canvasWrap"), {
-    dragPan: false, showCanvas: true, padding: 44, grid: S.prefs.grid ? S.prefs.gridSize : 0, labels: S.prefs.labels,
+    dragPan: false, showCanvas: true, padding: 44, maxDpr: 3 /* editing: photo and handles stay crisp on 3× phones */, grid: S.prefs.grid ? S.prefs.gridSize : 0, labels: S.prefs.labels,
     controllerColors: ctrlColors(), designColor: designColor, onOverlay: drawOverlay,
     onGesture: cancelGesture, onViewChange: v => { updateZoom(v); saveViewSoon(); },
   });
@@ -119,7 +129,7 @@ function updateZoom(v = view) { if (v) $("#zoomPct").textContent = Math.round(v.
 
 // ------------------------------------------------------------ layout lifecycle
 async function loadLists() {
-  const [ls, cs] = await Promise.allSettled([api("/api/layouts"), api("/api/controllers")]);
+  const [ls, cs] = await Promise.allSettled([api("/api/layouts?detail=1"), api("/api/controllers")]);
   if (ls.status === "fulfilled") S.list = ls.value?.layouts || [];
   else throw ls.reason;
   S.controllers = cs.status === "fulfilled" ? cs.value?.controllers || [] : [];
@@ -168,7 +178,8 @@ async function createLayout({ name, template, controllerId }) {
   const t = template.build();
   const runs = t.runs.map((r, i) => ({ ...r, id: M.uid("r"), controllerId: controllerId || "", start: 0 }));
   // runs from one template on one controller follow each other
-  let next = 0; for (const r of runs) { r.start = next; next += r.count; }
+  // …starting at the controller's next free LED (its lights in other layouts come first)
+  let next = nextFree(controllerId); for (const r of runs) { r.start = next; next += r.count; }
   const body = M.normalizeLayout({ name: name || template.name, canvas: { w: 1600, h: 900 }, runs, sections: [] });
   delete body.id; delete body.updatedAt;
   const l = await api("/api/layouts", { method: "POST", body });
@@ -318,7 +329,7 @@ const isPhone = () => matchMedia("(max-width: 760px)").matches;
 function newRun(props) {
   const prev = selRun() || S.layout.runs[S.layout.runs.length - 1];
   const cid = prev?.controllerId || S.prefs.lastCtrl || S.controllers[0]?.id || "";
-  const start = M.nextFreeIndex(S.layout, cid);
+  const start = nextFree(cid);
   const n = S.layout.runs.length + 1;
   const { layout, run } = M.addRun(S.layout, { name: `Run ${n}`, controllerId: cid, start, bulbSize: prev?.bulbSize || 10, ...props });
   commit(layout);
@@ -1137,7 +1148,7 @@ function tracePlan() {
   const auto = bySpacing.reduce((a, b) => a + b, 0);
   const counts = S.prefs.traceBy === "total" && T.total > 0 ? M.distributeLeds(lens, Math.min(T.total, M.MAX_LEDS_PER_RUN), 2) : bySpacing;
   const total = counts.reduce((a, b) => a + b, 0);
-  const start = T.start ?? M.nextFreeIndex(S.layout, cid);
+  const start = T.start ?? nextFree(cid);
   const dots = chains.map((c, i) => M.samplePath(c, closed[i], counts[i]));
   const gap = total > chains.length ? len / Math.max(1, total - chains.length) : spacing;
   return (T.plan = { chains, closed, counts, total, auto, start, cid, dots, gap, selected: sel.length });
@@ -1372,9 +1383,11 @@ function showBusy(text) { const b = $("#busy"); b.querySelector("[data-text]").t
 function hideBusy() { $("#busy").hidden = true; }
 
 // ------------------------------------------------------------ panel
+const TABS = ["runs", "sections", "all", "layout"];
 function setTab(tab) {
+  if (!TABS.includes(tab)) tab = "runs";
   S.prefs.tab = tab; savePrefs();
-  for (const t of ["runs", "sections", "layout"]) {
+  for (const t of TABS) {
     $(`#tab-${t}`).setAttribute("aria-selected", String(t === tab));
     $(`#tab-${t}`).tabIndex = t === tab ? 0 : -1;
     $(`#pane-${t}`).hidden = t !== tab;
@@ -1404,10 +1417,11 @@ function renderPanel() {
   if (sel && sel[0] != null) try { a.setSelectionRange(sel[0], sel[1], sel[2]); } catch {}
 }
 function renderPanelNow() {
-  if (!S.layout) { $("#runList").innerHTML = ""; $("#runProps").innerHTML = ""; $("#sectionsPane").innerHTML = ""; $("#layoutPane").innerHTML = ""; return; }
+  if (!S.layout) { $("#runList").innerHTML = ""; $("#runProps").innerHTML = ""; $("#sectionsPane").innerHTML = ""; $("#layoutPane").innerHTML = ""; $("#allPane").innerHTML = ""; return; }
   const sc = S.layout.sections.length; $("#secCount").textContent = sc || ""; $("#secCount").hidden = !sc;
   if (S.prefs.tab === "runs") { renderRunList(); renderRunProps(); }
   else if (S.prefs.tab === "sections") renderSections();
+  else if (S.prefs.tab === "all") renderAllPane();
   else renderLayoutPane();
 }
 
@@ -1477,6 +1491,7 @@ function renderRunList() {
   add.onclick = () => { setTab("layout"); setTimeout(() => $("#addShapes")?.scrollIntoView({ block: "nearest" }), 30); };
   head.append(add);
   box.append(head);
+  box.append(totalsBox(M.layoutControllers(L)));
   if (!L.runs.length) {
     box.append(h("p", { class: "dim small" }, "Nothing drawn yet. Pick a tool on the left (or add a shape) and draw where your lights are."));
     return;
@@ -1504,7 +1519,13 @@ function renderRunProps() {
   const name = h("input", { class: "input", type: "text", value: r.name, maxlength: "80", autocomplete: "off" });
   name.addEventListener("input", () => up({ name: name.value || r.name }, "name"));
   box.append(field("Name", name));
-  const cs = ctrlSelect(r.controllerId, v => { S.prefs.lastCtrl = v; savePrefs(); up({ controllerId: v }); });
+  const cs = ctrlSelect(r.controllerId, v => {
+    S.prefs.lastCtrl = v; savePrefs();
+    // on another controller the run continues from that controller's next free light
+    const st = v ? nextFree(v, r.id) : r.start;
+    up({ controllerId: v, start: st });
+    if (v && st !== r.start) toast(`Now LEDs ${st}–${st + Math.max(1, r.count) - 1}: the next free lights on ${ctrlName(v)}`, { action: { label: "Undo", onClick: undo } });
+  });
   box.append(field("Controller", cs));
   const g2 = h("div", { class: "lp-grid2" });
   const start = numInput(r.start, { min: 0, max: 65535, onInput: v => up({ start: v }, "start") });
@@ -1519,9 +1540,16 @@ function renderRunProps() {
     ? `LEDs <b>${r.start}–${r.start + r.count - 1}</b> on <b>${esc(ctrlName(r.controllerId))}</b>${ledN ? ` <span class="${r.start + r.count > ledN ? "warn" : ""}">(${ledN} configured)</span>` : ""}${len && r.count > 1 ? ` · ${(len / (r.closed ? r.count : r.count - 1)).toFixed(1)} apart` : ""}${r.skip.length ? ` · <b>${r.skip.length}</b> hidden` : ""}`
     : "No LEDs in this run.";
   box.append(sum);
-  const nf = M.nextFreeIndex({ ...S.layout, runs: S.layout.runs.filter(x => x.id !== r.id) }, r.controllerId);
-  if (nf !== r.start) {
-    const b = h("button", { class: "btn btn-xs btn-ghost", type: "button" }, `Start after the other runs (${nf})`);
+  const nf = nextFree(r.controllerId, r.id);
+  const ov = M.overlapsWith(allLayouts(), r);
+  if (ov.length) {
+    const w = h("div", { class: "lp-overlap", role: "note" });
+    w.innerHTML = `${icon("warning")}<div><div>${ov.slice(0, 4).map(o => `LEDs <b>${o.a}–${o.b - 1}</b> are also <b>${esc(o.runName)}</b>${o.layoutId === S.layout.id ? "" : ` in <b>${esc(o.layoutName)}</b>`}`).join("<br>")}${ov.length > 4 ? `<br>…and ${ov.length - 4} more` : ""}</div>
+      <div class="dim xs">Fine if they're the same lights drawn in another view. Otherwise continue from the next free light.</div></div>`;
+    box.append(w);
+  }
+  if (r.controllerId && nf !== r.start) {
+    const b = h("button", { class: "btn btn-xs btn-subtle", type: "button", "data-tip": `The first LED after every run on ${ctrlName(r.controllerId)}, in all layouts`, "data-tip-pos": "start", "data-tip-wrap": "" }, `Continue from next free light (${nf})`);
     b.onclick = () => up({ start: nf });
     box.append(b);
   }
@@ -1585,17 +1613,40 @@ function renderRunProps() {
   ib.disabled = !r.count || !r.controllerId;
   ib.onclick = () => identifyRanges(r.controllerId, [[r.start, r.start + r.count]], ik, r.name);
   acts.append(ib);
+  mk("Make section", () => sectionFromRun(r));
+  mk("Split into sections…", () => splitRunSections(r));
   mk("Duplicate", () => { const d = M.duplicateRun(S.layout, r.id, 24, 24); commit(d.layout); select(d.run.id); });
   mk("↑", () => commit(M.moveRunOrder(S.layout, r.id, -1)));
   mk("↓", () => commit(M.moveRunOrder(S.layout, r.id, 1)));
   mk("Delete", () => deleteRun(r.id), "btn-danger");
-  acts.children[2].setAttribute("aria-label", "Move up"); acts.children[3].setAttribute("aria-label", "Move down");
+  acts.querySelectorAll("button").forEach(b => { if (b.textContent === "↑") b.setAttribute("aria-label", "Move up"); if (b.textContent === "↓") b.setAttribute("aria-label", "Move down"); });
   box.append(acts);
 }
 function deleteRun(id) {
   const r = S.layout.runs.find(x => x.id === id); if (!r) return;
   commit(M.removeRun(S.layout, id)); select(null);
   toast(`Deleted “${r.name}”`, { action: { label: "Undo", onClick: undo } });
+}
+
+const nextSectionColor = (L = S.layout) => M.SECTION_COLORS[L.sections.length % M.SECTION_COLORS.length];
+function sectionFromRun(r) {
+  if (!r?.count || !r.controllerId) { toast("Give the run a controller and some LEDs first", { kind: "warn" }); return; }
+  const { layout } = M.addSection(S.layout, { name: r.name, controllerId: r.controllerId, ranges: [[r.start, r.start + r.count]], color: nextSectionColor() });
+  commit(layout);
+  toast(`Section “${r.name}” made from the run`, { kind: "success", action: { label: "Undo", onClick: undo } });
+}
+async function splitRunSections(r) {
+  if (!r?.count || !r.controllerId) { toast("Give the run a controller and some LEDs first", { kind: "warn" }); return; }
+  const v = await promptDialog({ title: `Split “${r.name}” into sections`, message: `Its ${r.count} LEDs (${r.start}–${r.start + r.count - 1}) are divided into equal parts, each its own section. Rename them afterwards.`, label: "How many sections", value: "2", confirmLabel: "Split" });
+  const n = Math.round(+v);
+  if (!v || !Number.isFinite(n) || n < 1) return;
+  let layout = S.layout;
+  M.splitRange(r.start, r.start + r.count, n).forEach((rg, k, all) => {
+    layout = M.addSection(layout, { name: all.length > 1 ? `${r.name} ${k + 1}` : r.name, controllerId: r.controllerId, ranges: [rg], color: nextSectionColor(layout) }).layout;
+  });
+  commit(layout);
+  setTab("sections");
+  toast(`${Math.min(n, r.count)} sections made from “${r.name}”`, { kind: "success", action: { label: "Undo", onClick: undo } });
 }
 
 // sections ----------------------------------------------------------
@@ -1646,6 +1697,19 @@ function renderSections() {
     const p = h("p", { class: "dim small", html: `Sections are named parts of your lights (e.g. “Left gable”, “Garage”). Select bulbs with the <b>lasso</b> ${icon("lasso")} or type LED ranges. They can become WLED segments.` });
     wrap.append(p);
   }
+  // quick: a whole run as a section, or a run split into equal sections
+  const runsWithLeds = L.runs.filter(r => r.count && r.controllerId);
+  if (runsWithLeds.length) {
+    const rs = h("select", { class: "select select-sm", "aria-label": "Run" }, ...runsWithLeds.map(r => h("option", { value: r.id }, `${r.name} · ${r.start}–${r.start + r.count - 1}`)));
+    rs.value = runsWithLeds.some(r => r.id === S.runId) ? S.runId : runsWithLeds[0].id;
+    rs.dataset.rkey = "quickrun";
+    const pick = () => L.runs.find(r => r.id === rs.value);
+    const b1 = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Whole run");
+    b1.onclick = () => sectionFromRun(pick());
+    const b2 = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Split…");
+    b2.onclick = () => splitRunSections(pick());
+    wrap.append(h("div", { class: "lp-quick" }, h("span", { class: "px-label" }, "From a run"), h("div", { class: "lp-quick-row" }, rs, b1, b2)));
+  }
   const head = h("div", { class: "lp-h" }, h("span", { class: "px-label" }, `Sections · ${L.sections.length}`));
   const add = h("button", { class: "btn btn-xs btn-subtle", type: "button", html: `${icon("plus")} Add` });
   add.onclick = () => {
@@ -1661,6 +1725,12 @@ function renderSections() {
   head.append(add);
   wrap.append(head);
   for (const s of L.sections) wrap.append(sectionCard(s));
+  const elsewhere = allLayouts().filter(x => x.id !== L.id).reduce((n, x) => n + (x.sections?.length || 0), 0);
+  if (elsewhere) {
+    const lk = h("button", { class: "btn btn-xs btn-ghost", type: "button", "data-rkey": "toall" }, `${elsewhere} more section${elsewhere === 1 ? "" : "s"} in other layouts →`);
+    lk.onclick = () => setTab("all");
+    wrap.append(lk);
+  }
   // apply to controllers
   const cids = [...new Set(L.sections.map(s => s.controllerId).filter(Boolean))];
   if (cids.length) {
@@ -1730,6 +1800,86 @@ async function applySections(cid) {
   };
 }
 
+// every layout at once ---------------------------------------------------
+/** Per-controller totals across every layout: "Roofline · 450 LEDs · 0–449 · 2 layouts". */
+function totalsBox(cids) {
+  const tot = M.controllerTotals(allLayouts());
+  const list = [...new Set(cids)].filter(c => c && tot[c]);
+  if (!list.length) return document.createDocumentFragment();
+  const box = h("div", { class: "lp-totals", "aria-label": "Lights per controller, all layouts" });
+  for (const cid of list) {
+    const t = tot[cid], c = ctrl(cid), cfg = ledCountOf(cid);
+    const gaps = t.used.length > 1 ? ` · <span class="dim">gaps</span>` : "";
+    const row = h("div", { class: "lp-total", style: `--c:${c?.color || "#5d6574"}` });
+    row.innerHTML = `<i class="lp-run-dot"></i><b>${esc(ctrlName(cid))}</b><span class="tnum">${t.leds} LED${t.leds === 1 ? "" : "s"} · ${t.first}–${t.last}${gaps}</span><span class="dim tnum">${t.layouts} layout${t.layouts === 1 ? "" : "s"}${cfg ? ` · <span class="${t.nextFree > cfg ? "warn" : ""}">${cfg} configured</span>` : ""}</span>`;
+    row.title = `${ctrlName(cid)}: ${t.leds} lights drawn in ${t.layouts} layout(s), LEDs ${M.formatRanges(t.used)}. Next free light: ${t.nextFree}`;
+    box.append(row);
+  }
+  return box;
+}
+async function openOther(id, { run = null, sec = null } = {}) {
+  if (id !== S.layout?.id) { flushSave(); await openLayout(id); }
+  if (S.layout?.id !== id) return;
+  if (run && S.layout.runs.some(r => r.id === run)) { select(run); setTab("runs"); }
+  else if (sec) {
+    const s = S.layout.sections.find(x => x.id === sec);
+    if (s) { S.sel = new Set(M.sectionBulbs(geom(), s)); setTab("sections"); view.invalidate(); }
+  }
+  if (isPhone()) openSheet(true);
+}
+function renderAllPane() {
+  const box = $("#allPane");
+  box.innerHTML = "";
+  const all = allLayouts(), tot = M.controllerTotals(all);
+  const cids = [...new Set([...Object.keys(tot), ...all.flatMap(l => (l.sections || []).map(s => s.controllerId))])].filter(Boolean);
+  let f = S.prefs.allCtrl && cids.includes(S.prefs.allCtrl) ? S.prefs.allCtrl : "";
+  const wrap = h("div", { class: "stack" });
+  wrap.append(h("p", { class: "dim small" }, "Every run and section in every layout. LED numbers belong to the controller, so the same lights can be drawn in more than one layout."));
+  if (cids.length > 1) {
+    const fs = h("select", { class: "select select-sm", "aria-label": "Show controller" }, h("option", { value: "" }, "All controllers"), ...cids.map(c => h("option", { value: c }, ctrlName(c))));
+    fs.value = f; fs.dataset.rkey = "allctrl";
+    fs.onchange = () => { S.prefs.allCtrl = fs.value; savePrefs(); renderPanel(); };
+    wrap.append(fs);
+  }
+  wrap.append(totalsBox(f ? [f] : cids));
+  const order = [S.layout, ...all.filter(x => x.id !== S.layout.id)];
+  for (const l of order) {
+    const cur = l.id === S.layout.id;
+    const runs = (l.runs || []).filter(r => !f || r.controllerId === f), secs = (l.sections || []).filter(x => !f || x.controllerId === f);
+    if (!cur && !runs.length && !secs.length) continue;
+    const g = h("section", { class: "lp-all-group", "data-current": String(cur) });
+    const hd = h("div", { class: "lp-all-head" }, h("b", {}, l.name));
+    if (cur) hd.append(h("span", { class: "dim xs" }, "This layout"));
+    else { const ob = h("button", { class: "btn btn-xs btn-subtle", type: "button", "data-rkey": "open:" + l.id }, "Open"); ob.onclick = () => openOther(l.id); hd.append(ob); }
+    g.append(hd);
+    if (!runs.length && !secs.length) g.append(h("p", { class: "dim xs" }, "Nothing on this controller here."));
+    if (runs.length) {
+      g.append(h("div", { class: "lp-all-sub" }, `Runs · ${runs.length}`));
+      for (const r of runs) {
+        const c = ctrl(r.controllerId), n = Math.max(0, r.count | 0);
+        const b = h("button", { class: "lp-run lp-all-item", type: "button", style: `--c:${c?.color || "#5d6574"}`, "aria-current": String(cur && r.id === S.runId), "data-rkey": `allrun:${l.id}:${r.id}` });
+        b.innerHTML = `<i class="lp-run-dot"></i><span class="lp-run-name">${esc(r.name)}</span><span class="lp-run-meta">${esc(ctrlName(r.controllerId))} · ${n ? `${r.start}–${r.start + n - 1}` : "0 LEDs"}</span>`;
+        b.title = cur ? "Select this run" : `Open “${l.name}” and select this run`;
+        b.onclick = () => openOther(l.id, { run: r.id });
+        g.append(b);
+      }
+    }
+    if (secs.length) {
+      g.append(h("div", { class: "lp-all-sub" }, `Sections · ${secs.length}`));
+      for (const x of secs) {
+        const n = M.rangesCount(x.ranges || []);
+        const b = h("button", { class: "lp-run lp-all-item", type: "button", style: `--c:${x.color || "#6aa8ff"}`, "data-rkey": `allsec:${l.id}:${x.id}` });
+        b.innerHTML = `<i class="lp-run-dot lp-sec-dot"></i><span class="lp-run-name">${esc(x.name)}</span><span class="lp-run-meta">${esc(ctrlName(x.controllerId))} · ${n ? esc(M.formatRanges(x.ranges)) : "no LEDs"}</span>`;
+        b.title = cur ? "Select its bulbs" : `Open “${l.name}” and select its bulbs`;
+        b.onclick = () => openOther(l.id, { sec: x.id });
+        g.append(b);
+      }
+    }
+    wrap.append(g);
+  }
+  box.append(wrap);
+}
+
 // layout pane -------------------------------------------------------
 function renderLayoutPane() {
   const box = $("#layoutPane"), L = S.layout;
@@ -1738,7 +1888,8 @@ function renderLayoutPane() {
   const name = h("input", { class: "input", type: "text", value: L.name, maxlength: "80" });
   name.addEventListener("change", () => { if (name.value.trim()) commit({ ...S.layout, name: name.value.trim() }); });
   box.append(field("Name", name));
-  box.append(h("div", { class: "lp-summary", html: `<b>${st.runs}</b> run${st.runs === 1 ? "" : "s"} · <b>${st.leds}</b> LEDs · <b>${M.layoutControllers(L).length}</b> controller(s) · <b>${st.sections}</b> section(s)` }));
+  box.append(h("div", { class: "lp-summary", html: `This layout: <b>${st.runs}</b> run${st.runs === 1 ? "" : "s"} · <b>${st.leds}</b> LEDs · <b>${M.layoutControllers(L).length}</b> controller(s) · <b>${st.sections}</b> section(s)` }));
+  box.append(totalsBox(M.layoutControllers(L)));
   const warns = M.validateLayout(L, { controllers: S.controllers.length ? S.controllers : null });
   if (warns.length) {
     const w = h("div", { class: "lp-warn" });
@@ -1892,7 +2043,7 @@ function addTemplate(t) {
   let layout = S.layout, last = null;
   const cid = selRun()?.controllerId || S.controllers[0]?.id || "";
   for (const r of runs) {
-    const res = M.addRun(layout, { ...r, controllerId: cid, start: M.nextFreeIndex(layout, cid) });
+    const res = M.addRun(layout, { ...r, controllerId: cid, start: nextFree(cid, null, layout) });
     layout = res.layout; last = res.run;
   }
   commit(layout);
@@ -2263,10 +2414,10 @@ function wire() {
   // modes
   for (const b of document.querySelectorAll("#modeSeg button")) b.onclick = () => setMode(b.dataset.mode);
   // tabs (with arrow keys)
-  for (const t of ["runs", "sections", "layout"]) $(`#tab-${t}`).onclick = () => { setTab(t); if (isPhone()) openSheet(true); };
+  for (const t of TABS) $(`#tab-${t}`).onclick = () => { setTab(t); if (isPhone()) openSheet(true); };
   $(".lp-tabs").addEventListener("keydown", e => {
-    const tabs = ["runs", "sections", "layout"], i = tabs.indexOf(S.prefs.tab);
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const n = tabs[(i + (e.key === "ArrowRight" ? 1 : 2)) % 3]; setTab(n); $(`#tab-${n}`).focus(); }
+    const i = TABS.indexOf(S.prefs.tab);
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const n = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length]; setTab(n); $(`#tab-${n}`).focus(); }
   });
   // sheet (phones)
   $("#sheetHandle").onclick = () => openSheet($("#panel").dataset.open !== "true");
@@ -2317,13 +2468,13 @@ function flushSave() { if (isDirty) { clearTimeout(saveTimer); save(); } }
 async function onRemoteLayout(d) {
   if (!d?.id) return;
   if (d.deleted) {
-    S.list = S.list.filter(x => x.id !== d.id); renderLayoutSelect();
+    S.list = S.list.filter(x => x.id !== d.id); renderLayoutSelect(); renderPanel();
     if (S.layout?.id === d.id) showBanner("deleted", "This layout was deleted on another device.", [["Keep editing (re-creates it)", () => { hideBanner(); scheduleSave(0); }]]);
     return;
   }
   try {
-    const list = (await api("/api/layouts"))?.layouts || [];
-    S.list = list; renderLayoutSelect();
+    const list = (await api("/api/layouts?detail=1"))?.layouts || [];
+    S.list = list; renderLayoutSelect(); renderPanel();
     if (!S.layout || d.id !== S.layout.id || saving) return;
     const srv = list.find(x => x.id === d.id);
     if (!srv || srv.updatedAt === S.base) return;

@@ -20,40 +20,142 @@ async function openStudio(page, stack, key = KEY) {
 const status = page => page.locator("#status");
 const lockFree = async (stack, key = KEY) => { const t = stack.emuFile(key, "wled-studio.lock"); return t === null || t === "{}" || !(JSON.parse(t).until > Date.now()); };
 
+const row = (page, name) => page.locator("#layers .lrow", { hasText: name });
+async function openLib(page, kind) {
+  if (!(await page.locator("#libdlg").isVisible().catch(() => false))) await page.locator("#library").click();
+  await page.locator(`#libdlg [data-lib="${kind}"]`).click();
+  await expect(page.locator(`#libdlg [data-libpane="${kind}"]`)).toBeVisible();
+}
+const closeLib = page => page.locator("#libclose").click();
+const litSegs = async stack => (await stack.emuState(KEY)).state.seg.filter(s => s.stop > s.start);
+
 test("build layers, pick an effect, send to the lights", async ({ page, stack }) => {
   await openStudio(page, stack);
-  // start from a known build: one layer
-  await page.evaluate(() => { L = [newLayer()]; focus = 0; renderAll(); changed(); });
-  await page.locator("#add").click();
-  await expect(page.locator("#layers .row")).toHaveCount(2);
-  // second layer: LEDs 100-199, effect Rainbow
-  await page.locator('#layers .row[data-i="1"] .edit').click();
-  const dlg = page.locator("#laydlg");
-  await expect(dlg).toBeVisible();
-  await dlg.locator('[data-k="start"]').fill("100");
-  await dlg.locator('[data-k="start"]').press("Tab");
-  await dlg.locator('[data-k="last"]').fill("199");
-  await dlg.locator('[data-k="last"]').press("Tab");
-  await page.locator("#laydone").click();
+  // start from a known build: one layer covering everything
+  await page.evaluate(() => { L = [newLayer()]; renderAll(); changed(); });
+  await expect(page.locator("#layers .lrow")).toHaveCount(1);
+  await page.locator("#addlayer").click();
+  await page.locator('#addmenu [data-add="empty"]').click();
+  await expect(page.locator("#layers .lrow")).toHaveCount(2);
+  // the new layer is on top of the list, selected; it covers LEDs 100-199 typed in Covers
+  await page.locator("#ed-ledadd").fill("100-199");
+  await page.locator('#editor [data-act="ledadd"]').click();
+  await expect(page.locator("#layers .lrow").first()).toContainText("LEDs 100–199");
   await page.locator('#editor [data-act="pickfx"]').click();
   await expect(page.locator("#fxdlg")).toBeVisible();
   await page.locator("#fxsearch").fill("rainbow");
   await page.locator("#fxlist .fxi .nm", { hasText: /^Rainbow$/ }).click();
   await page.locator("#fxdone").click();
-  await expect(page.locator('#layers .row[data-i="1"] .meta')).toContainText("Rainbow");
+  await expect(page.locator("#layers .lrow").first()).toContainText("Rainbow");
   await expect(page.locator("#sendstate")).toContainText("Not sent");
   await page.locator("#send").click();
   await expect(page.locator("#sendstate")).toContainText("The lights are showing your build");
-  const st = (await stack.emuState(KEY)).state;
-  const segs = st.seg.filter(s => s.stop > s.start);
+  const segs = await litSegs(stack);
   expect(segs.length).toBe(2);
   expect(segs[1]).toMatchObject({ start: 100, stop: 200, fx: fxNames.indexOf("Rainbow") });
-  expect(st.on).toBe(true);
+  expect((await stack.emuState(KEY)).state.on).toBe(true);
 });
 
-test("save the build as a scene; presets.json stays valid", async ({ page, stack }) => {
+test("layers: select several, edit together, reorder by dragging, delete; undo / redo", async ({ page, stack }) => {
   await openStudio(page, stack);
-  await page.locator('[data-lib="scenes"]').click();
+  await page.evaluate(() => { L = [newLayer({ n: "A", target: [{ k: "leds", ranges: [[0, 10]] }] }), newLayer({ n: "B", target: [{ k: "leds", ranges: [[10, 20]] }] }), newLayer({ n: "C", target: [{ k: "leds", ranges: [[20, 30]] }] })]; selectLayers([L[2].id], L[2].id); renderAll(); changed(); });
+  // the list is top-most first
+  await expect(page.locator("#layers .lrow .lname, #layers .lrow")).toHaveCount(3);
+  await expect(page.locator("#layers .lrow").first()).toContainText("C");
+  await row(page, "A").locator(".lchk").click();
+  await expect(page.locator("#bulkbar")).toBeVisible();
+  await expect(page.locator("#bulkbar")).toContainText("2 selected");
+  // one effect for both selected layers
+  await page.locator('#editor [data-act="pickfx"]').click();
+  await page.locator("#fxsearch").fill("twinkle");
+  await page.locator("#fxlist .fxi .nm", { hasText: /^Twinkle$/ }).click();
+  await page.locator("#fxdone").click();
+  const fx = await page.evaluate(() => Object.fromEntries(L.map(l => [l.n, l.fx])));
+  expect(fx.A).toBe(fxNames.indexOf("Twinkle")); expect(fx.C).toBe(fxNames.indexOf("Twinkle")); expect(fx.B).toBe(0);
+  // Off for the selection
+  await page.locator('#bulkbar [data-bulk="off"]').click();
+  expect(await page.evaluate(() => L.map(l => l.on))).toEqual([false, true, false]);
+  // drag A (bottom of the list) to the top
+  const g = await row(page, "A").locator(".lgrip").boundingBox(), top = await row(page, "C").boundingBox();
+  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2); await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(g.x + g.width / 2, g.y + (top.y - 6 - g.y) * i / 10);
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => L.map(l => l.n).join(""))).toBe("BCA");
+  await page.locator("#undo").click();
+  await expect.poll(() => page.evaluate(() => L.map(l => l.n).join(""))).toBe("ABC");
+  await page.locator("#redo").click();
+  await expect.poll(() => page.evaluate(() => L.map(l => l.n).join(""))).toBe("BCA");
+  // select all, delete (asks first: the dialog is accepted)
+  await page.locator("#selall").check();
+  await expect(page.locator("#bulkbar")).toContainText("3 selected");
+  await page.locator('#bulkbar [data-bulk="del"]').click();
+  await expect(page.locator("#layers .lrow")).toHaveCount(0);
+});
+
+test("layers from layout sections follow the layout; patterns and paint compile to segments", async ({ page, stack }) => {
+  const cid = stack.ctl[KEY].id;
+  const lay = await stack.api("POST", "/api/layouts", {
+    name: "E2E Front",
+    runs: [
+      { id: "r1", name: "Roof left", controllerId: cid, start: 0, count: 150, points: [[0, 0], [500, 0]] },
+      { id: "r2", name: "Roof right", controllerId: cid, start: 150, count: 150, points: [[500, 0], [1000, 0]] },
+    ],
+    sections: [{ id: "s1", name: "Windows", color: "#ffcc00", controllerId: cid, ranges: [[200, 230], [10, 30]] },
+               { id: "s2", name: "Door", color: "#00ccff", controllerId: cid, ranges: [[100, 120]] }],
+  });
+  try {
+    // the lights API numbers the controller's LEDs across layouts
+    const lights = await stack.api("GET", `/api/controllers/${cid}/lights`);
+    expect(lights.nextFree).toBe(300);
+    expect(lights.layouts.find(l => l.id === lay.id).sections.map(s => s.name)).toEqual(["Windows", "Door"]);
+    await openStudio(page, stack);
+    await page.waitForFunction(() => (LIGHTS?.layouts || []).some(l => l.name === "E2E Front"));
+    await page.evaluate(() => { L = []; renderAll(); changed(); });
+    await page.locator("#addlayer").click();
+    await page.locator('#addmenu [data-add="persec"]').click();
+    await expect(page.locator("#layers .lrow")).toHaveCount(2);
+    await expect(row(page, "Windows")).toBeVisible();
+    // Windows becomes a two-color repeating pattern: 2 colors × 2 ranges = 4 segments
+    await row(page, "Windows").locator(".lsw").click();
+    await page.locator('#editor [data-kind="pattern"]').click();
+    await page.evaluate(() => edit(() => { focusLayer().pattern = { colors: ["#ff0000", "#00ff00"], cells: [0, 1, -1] }; }));
+    await page.locator("#send").click();
+    await expect(page.locator("#sendstate")).toContainText("The lights are showing your build");
+    let segs = (await litSegs(stack)).map(s => ({ start: s.start, stop: s.stop, grp: s.grp, spc: s.spc }));
+    expect(segs).toEqual(expect.arrayContaining([
+      { start: 10, stop: 30, grp: 1, spc: 2 }, { start: 11, stop: 30, grp: 1, spc: 2 },
+      { start: 200, stop: 230, grp: 1, spc: 2 }, { start: 201, stop: 230, grp: 1, spc: 2 },
+      { start: 100, stop: 120, grp: 1, spc: 0 },
+    ]));
+    // the layout's Door section changes: the linked layer follows
+    const full = await stack.api("GET", `/api/layouts/${lay.id}`);
+    full.sections.find(s => s.id === "s2").ranges = [[100, 140]];
+    await stack.api("PUT", `/api/layouts/${lay.id}`, full);
+    await expect.poll(() => page.evaluate(() => JSON.stringify(resolveTarget(L.find(l => layerName(l) === "Door")))), { timeout: 15000 }).toBe("[[100,140]]");
+    // paint three bulbs red: one frozen segment with per-LED colors
+    await page.evaluate(() => paintLeds([50, 51, 52], "ff0000"));
+    await expect(row(page, "Paint")).toBeVisible();
+    await page.locator("#send").click();
+    await expect(page.locator("#sendstate")).toContainText("The lights are showing your build");
+    segs = await litSegs(stack);
+    const painted = segs.find(s => s.start === 50 && s.stop === 53);
+    expect(painted, "paint segment").toBeTruthy();
+    expect(painted.frz).toBe(true);
+    // the stage selects bulbs and makes a layer from them
+    await page.evaluate(() => studioStage.setSelection([60, 61, 62, 63]));
+    await expect(page.locator("#stage-selbar")).toContainText("4 bulbs");
+    await page.locator('#stage-selbar [data-sa="new"]').click();
+    expect(await page.evaluate(() => JSON.stringify(L[L.length - 1].target))).toBe('[{"k":"leds","ranges":[[60,64]]}]');
+  } finally {
+    await page.goto("about:blank");
+    await stack.api("DELETE", `/api/layouts/${lay.id}`);
+  }
+});
+
+test("save the build as a scene (layers kept); presets.json stays valid", async ({ page, stack }) => {
+  await openStudio(page, stack);
+  await page.evaluate(() => { L = [newLayer(), newLayer({ n: "Top", target: [{ k: "leds", ranges: [[100, 200]] }] })]; renderAll(); changed(); });
+  await openLib(page, "scenes");
   await page.locator("#scname").fill("E2E Scene A");
   await page.locator("#scsave").click();
   await expect(status(page)).toHaveText("Saved scene E2E Scene A", { timeout: 30000 });
@@ -61,7 +163,9 @@ test("save the build as a scene; presets.json stays valid", async ({ page, stack
   const [id, p] = Object.entries(file).find(([, v]) => v.n === "E2E Scene A") || [];
   expect(id, "scene saved").toBeTruthy();
   expect(p.seg.filter(s => (s.stop ?? 0) > (s.start ?? 0)).length).toBe(2);
-  await expect(page.locator("#scenes .row .nm", { hasText: "E2E Scene A" })).toBeVisible();
+  expect(p.studio?.v).toBe(3);
+  expect(p.studio.layers.map(l => l.n)).toEqual(["", "Top"]);
+  await expect(page.locator("#scenes .librow .nm", { hasText: "E2E Scene A" })).toBeVisible();
   await until(() => lockFree(stack), { message: "lock released" });
   // a second scene, then show the first one
   await page.locator("#scname").fill("E2E Scene B");
@@ -69,68 +173,97 @@ test("save the build as a scene; presets.json stays valid", async ({ page, stack
   await expect(status(page)).toHaveText("Saved scene E2E Scene B", { timeout: 30000 });
   const file2 = await presetsOk(stack, KEY);
   expect(Object.values(file2).filter(v => /^E2E Scene [AB]$/.test(v.n)).length).toBe(2);
-  await page.locator("#scenes .row", { hasText: "E2E Scene A" }).locator('[data-act="play"]').click();
+  await page.locator("#scenes .librow", { hasText: "E2E Scene A" }).locator('[data-act="play"]').click();
   await until(async () => (await stack.emuState(KEY)).state.ps === +id, { message: "scene A playing" });
+  // opening a scene brings its layers back
+  await page.evaluate(() => { L = []; renderAll(); });
+  await page.locator("#scenes .librow", { hasText: "E2E Scene A" }).locator('button[data-act="edit"]').click();
+  await expect.poll(() => page.evaluate(() => L.map(l => l.n).join("|"))).toBe("|Top");
+  await until(() => lockFree(stack), { message: "lock released" });
 });
 
 test("playlist: build, play now, save, play saved", async ({ page, stack }) => {
   await openStudio(page, stack);
-  await page.locator('[data-lib="playlists"]').click();
+  await openLib(page, "playlists");
+  // the editor only shows while making one
+  await expect(page.locator("#pledit")).toBeHidden();
+  await page.locator('#plnew:visible, #playlists [data-pl="new"]:visible').first().click();
+  await expect(page.locator("#pledit")).toBeVisible();
   await page.locator("#plname").fill("E2E Playlist");
+  await expect(page.locator("#plrows .pl-row")).toHaveCount(2);     // starts with two scenes
   await page.locator("#pladd").click();
-  await page.locator("#pladd").click();
+  await expect(page.locator("#plrows .pl-row")).toHaveCount(3);
+  await page.locator('#plrows .pl-row[data-i="2"] [data-k="x"]').click();
   await expect(page.locator("#plrows .pl-row")).toHaveCount(2);
   const file = await presetsOk(stack, KEY);
   const a = +Object.entries(file).find(([, v]) => v.n === "E2E Scene A")[0], b = +Object.entries(file).find(([, v]) => v.n === "E2E Scene B")[0];
   await page.locator('#plrows .pl-row[data-i="0"] select').selectOption(String(a));
   await page.locator('#plrows .pl-row[data-i="1"] select').selectOption(String(b));
+  // reorder: Alt+↓ on the first step's grip swaps them, then drag it back to the top
+  await page.locator('#plrows .pl-row[data-i="0"] .plgrip').focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(() => page.evaluate(() => plSteps.map(s => s.ps).join(","))).toBe(`${b},${a}`);
+  const g = await page.locator('#plrows .pl-row[data-i="1"] .plgrip').boundingBox(), t0 = await page.locator('#plrows .pl-row[data-i="0"]').boundingBox();
+  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2); await page.mouse.down();
+  await page.mouse.move(g.x + g.width / 2, t0.y + 2, { steps: 6 }); await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => plSteps.map(s => s.ps).join(","))).toBe(`${a},${b}`);
   await page.locator('#plrows .pl-row[data-i="0"] [data-k="dur"]').fill("2");
   await page.locator("#plplay").click();
   await expect(status(page)).toHaveText("Playing playlist");
   await until(async () => (await stack.emuState(KEY)).playlist?.len === 2, { message: "unsaved playlist running" });
   await page.locator("#plsave").click();
   await expect(status(page)).toHaveText("Saved playlist E2E Playlist", { timeout: 30000 });
+  await expect(page.locator("#pledit")).toBeHidden();                // saving goes back to the list
   const f2 = await presetsOk(stack, KEY);
   const [pid, pl] = Object.entries(f2).find(([, v]) => v.n === "E2E Playlist");
   expect(pl.playlist.ps).toEqual([a, b]);
   expect(pl.playlist.dur[0]).toBe(20);
-  await page.locator("#playlists .row", { hasText: "E2E Playlist" }).locator('[data-act="play"]').click();
+  await page.locator("#playlists .librow", { hasText: "E2E Playlist" }).locator('[data-act="play"]').click();
   await until(async () => (await stack.emuState(KEY)).playlist?.id === +pid, { message: "saved playlist running" });
   await until(() => lockFree(stack), { message: "lock released" });
 });
 
-test("custom effect: save, play, delete", async ({ page, stack }) => {
+test("custom effect: saved in the studio, used on a layer, installed on the controller, deleted", async ({ page, stack }) => {
   await openStudio(page, stack);
-  await page.locator("#openeff").click();
+  await page.evaluate(() => { L = [newLayer({ n: "Base" }), newLayer({ n: "Fx", target: [{ k: "leds", ranges: [[0, 60]] }] })]; selectLayers([L[1].id], L[1].id); renderAll(); changed(); });
+  await page.locator('#editor [data-kind="custom"]').click();
+  await page.locator('#editor [data-act="effnew"]').click();
   await expect(page.locator("#effdlg")).toBeVisible();
   await page.locator("#effname").fill("E2E Effect");
   await page.locator("#e-block").fill("6");
   await page.locator("#e-block").press("Tab");
   await page.locator("#effsave").click();
-  await expect(status(page)).toContainText("Saved E2E Effect", { timeout: 45000 });
+  // saved on the server, not as controller presets
+  await until(async () => (await stack.api("GET", "/api/effects")).effects.some(e => e.name === "E2E Effect"), { message: "effect in the studio library" });
+  const eff = (await stack.api("GET", "/api/effects")).effects.find(e => e.name === "E2E Effect");
+  expect(Object.values(await presetsOk(stack, KEY)).some(v => /^E2E Effect/.test(v.n || ""))).toBe(false);
   await page.locator("#effclose").click();
-  const file = await presetsOk(stack, KEY);
-  const [plId, pl] = Object.entries(file).find(([, v]) => v.n === "E2E Effect");
-  expect(pl.playlist.ps.length).toBeGreaterThan(1);
-  for (const id of pl.playlist.ps) expect(file[id]?.n, `frame ${id}`).toMatch(/^E2E Effect · \d+$/);
-  // the studio file lists it (written through /upload, under the lock)
-  await until(() => { const t = stack.emuFile(KEY, "wled-studio.json"); return t && JSON.parse(t).effects?.some(e => e.pl === +plId); }, { message: "effect in wled-studio.json" });
-  await page.locator('[data-lib="effects"]').click();
-  const row = page.locator(`#efflist .row[data-pl="${plId}"]`);
-  await row.locator('[data-act="play"]').click();
-  await until(async () => (await stack.emuState(KEY)).playlist?.id === +plId, { message: "effect playing" });
-  await expect(row.locator(".playing")).toBeVisible();
-  await row.locator('[data-act="prev"]').click();
-  await expect(page.locator("#prevnote")).toHaveText("Previewing E2E Effect");
-  await page.locator("#prevstop").click();
-  await row.locator('[data-act="del"]').click();
-  await expect(status(page)).toHaveText("Deleted E2E Effect", { timeout: 45000 });
-  const f2 = await presetsOk(stack, KEY);
-  expect(f2[plId]).toBeUndefined();
-  for (const id of pl.playlist.ps) expect(f2[id]).toBeUndefined();
-  expect(Object.values(f2).filter(v => v.n === "E2E Scene A").length).toBe(1);   // nothing else lost
-  await until(() => { const t = stack.emuFile(KEY, "wled-studio.json"); return t && !JSON.parse(t).effects.some(e => e.pl === +plId); }, { message: "effect gone from wled-studio.json" });
-  // the backup the studio keeps before rewriting presets is valid JSON
+  // the layer plays it
+  await expect.poll(() => page.evaluate(() => JSON.stringify(L.find(l => l.n === "Fx").custom))).toBe(JSON.stringify({ effectId: eff.id }));
+  await page.locator("#send").click();
+  await until(async () => (await stack.emuState(KEY)).playlist?.len > 1, { message: "draft effect playing", timeout: 45000 });
+  await presetsOk(stack, KEY);
+  await until(() => lockFree(stack), { message: "lock released" });
+  // installed to play by itself, then removed from the library
+  await openLib(page, "effects");
+  const r = page.locator("#efflist .librow", { hasText: "E2E Effect" });
+  await expect(r).toBeVisible();
+  // Apply… asks which layers: put it on Base too
+  await r.locator('button[data-act="apply"]').click();
+  await expect(page.locator("#applydlg")).toBeVisible();
+  await page.locator("#aplayers .aprow", { hasText: "Base" }).locator("input").check();
+  await page.locator("#apgo").click();
+  await expect(page.locator("#applydlg")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => L.find(l => l.n === "Base")?.custom?.effectId)).toBe(eff.id);
+  await openLib(page, "effects");
+  await r.locator('select[data-act="more"]').selectOption("play");
+  await until(async () => Object.values(await presetsOk(stack, KEY)).some(v => v.n === "E2E Effect" && v.playlist), { message: "installed as a playlist", timeout: 45000 });
+  await until(async () => (await stack.api("GET", "/api/effects")).effects.find(e => e.id === eff.id)?.installs?.[stack.ctl[KEY].id], { message: "install recorded" });
+  await until(() => lockFree(stack), { message: "lock released" });
+  await page.evaluate(() => { L = [newLayer()]; renderAll(); });   // the layer no longer uses it
+  await page.locator("#efflist .librow", { hasText: "E2E Effect" }).locator('select[data-act="more"]').selectOption("del");
+  await until(async () => !(await stack.api("GET", "/api/effects")).effects.some(e => e.id === eff.id), { message: "effect deleted" });
+  await closeLib(page);
   JSON.parse(stack.emuFile(KEY, "wled-studio-presets-backup.json"));
 });
 
@@ -148,7 +281,7 @@ test("favorite effects are written to the studio file", async ({ page, stack }) 
 
 test("delete scenes; reload shows the same library", async ({ page, stack }) => {
   await openStudio(page, stack);
-  await page.locator('[data-lib="scenes"]').click();
+  await openLib(page, "scenes");
   await page.locator("#scenes .row", { hasText: "E2E Scene B" }).locator('[data-act="del"]').click();
   await expect(status(page)).toHaveText("Deleted E2E Scene B", { timeout: 30000 });
   const f = await presetsOk(stack, KEY);
@@ -156,7 +289,7 @@ test("delete scenes; reload shows the same library", async ({ page, stack }) => 
   expect(Object.values(f).some(v => v.n === "E2E Scene A")).toBe(true);
   await page.reload();
   await expect(page.locator("#status")).toContainText("300 LEDs", { timeout: 20000 });
-  await page.locator('[data-lib="scenes"]').click();
+  await openLib(page, "scenes");
   await expect(page.locator("#scenes .row .nm", { hasText: "E2E Scene A" })).toBeVisible();
   await expect(page.locator("#scenes .row .nm", { hasText: "E2E Scene B" })).toHaveCount(0);
 });
@@ -168,127 +301,4 @@ test("controller switcher and the matrix controller", async ({ page, stack }) =>
   await page.getByRole("menuitem", { name: "Roofline" }).click();
   await expect(page).toHaveURL(/c=c_roof/);
   await expect(page.locator("#status")).toContainText("300 LEDs", { timeout: 20000 });
-});
-
-// ---------- pattern builder: Where / Result / Quick fill ----------
-const where = page => page.locator("#pover"), result = page => page.locator("#pmode");
-async function openBuilder(page) {
-  await page.locator("#openpat").click();
-  await expect(page.locator("#patdlg")).toBeVisible();
-}
-
-test("pattern builder: Where starts on a partial selected layer; Result follows Where unless you pick it", async ({ page, stack }) => {
-  await openStudio(page, stack);
-  await page.evaluate(() => { L = [newLayer(), newLayer({ start: 100, stop: 200 })]; focus = 1; checked.clear(); renderAll(); changed(); });
-  await openBuilder(page);
-  await expect(where(page)).toHaveValue("focus");
-  await expect(where(page).locator('option[value="focus"]')).toHaveText(/LEDs 100–199/);
-  await expect(result(page)).toHaveValue("add");
-  await where(page).selectOption("all");
-  await expect(result(page)).toHaveValue("replace");
-  await where(page).selectOption("focus");
-  await expect(result(page)).toHaveValue("add");
-  // an explicit choice sticks while the builder is open
-  await result(page).selectOption("replace");
-  await where(page).selectOption("all");
-  await where(page).selectOption("focus");
-  await expect(result(page)).toHaveValue("replace");
-  await page.locator("#closepat").click();
-  // reopened on a whole-strip layer: the whole strip, Replace (the explicit choice was for that session)
-  await page.evaluate(() => { focus = 0; renderAll(); });
-  await openBuilder(page);
-  await expect(where(page)).toHaveValue("all");
-  await expect(result(page)).toHaveValue("replace");
-  await page.locator("#closepat").click();
-  // the selected layer's LEDs only, on top of the build
-  await page.evaluate(() => { focus = 1; renderAll(); });
-  await openBuilder(page);
-  await page.evaluate(() => { colors = ["#ff0000", "#00ff00"]; cells = [0, 1, -1]; renderCells(); });
-  await page.locator("#puse").click();
-  await expect(page.locator("#patdlg")).toBeHidden();
-  const layers = await page.evaluate(() => L.map(s => ({ start: s.start, stop: s.stop, grp: s.grp, spc: s.spc })));
-  expect(layers.length).toBe(4);
-  expect(layers.slice(2)).toEqual([{ start: 100, stop: 200, grp: 1, spc: 2 }, { start: 101, stop: 200, grp: 1, spc: 2 }]);
-});
-
-test("pattern builder: no Fill button, Quick fill redraws the boxes as you type", async ({ page, stack }) => {
-  await openStudio(page, stack);
-  await openBuilder(page);
-  await expect(page.locator("#qfill")).toHaveCount(0);
-  const n = await page.evaluate(() => { colors = ["#ff0000", "#00ff00", "#0000ff"]; renderPaints(); return colors.length; });
-  await page.locator("#qw").fill("3");
-  await expect(page.locator("#cells .cell")).toHaveCount(n * 3);
-  await page.locator("#qg").fill("2");
-  await expect(page.locator("#cells .cell")).toHaveCount(n * 5);
-  await expect(page.locator("#cells .cell.offc")).toHaveCount(n * 2);
-  await page.locator('[data-step="qw"][data-d="1"]').click();
-  await expect(page.locator("#cells .cell")).toHaveCount(n * 6);
-  // hand edits aren't overwritten when the field loses focus afterwards
-  await page.locator("#qw").focus();
-  await page.evaluate(() => { paint = -1; renderPaints(); });           // the eraser
-  await page.locator('#cells .cell[data-c="0"]').click();
-  await page.locator("#qw").blur();
-  await expect(page.locator('#cells .cell[data-c="0"]')).toHaveClass(/offc/);
-  await expect(page.locator("#cells .cell")).toHaveCount(n * 6);
-  await page.locator("#closepat").click();
-});
-
-test("pattern builder: runs and sections from a layout; a section's ranges get the pattern", async ({ page, stack }) => {
-  const cid = stack.ctl[KEY].id;
-  const lay = await stack.api("POST", "/api/layouts", {
-    name: "E2E Where",
-    runs: [
-      { id: "r1", name: "Roof left", controllerId: cid, start: 0, count: 150, points: [[0, 0], [500, 0]] },
-      { id: "r2", name: "Roof right", controllerId: cid, start: 150, count: 150, points: [[500, 0], [1000, 0]] },
-      { id: "r3", name: "Other controller", controllerId: stack.ctl.mtrx.id, start: 0, count: 256, points: [[0, 100], [500, 100]] },
-    ],
-    sections: [{ id: "s1", name: "Windows", color: "#ffcc00", controllerId: cid, ranges: [[200, 230], [10, 30]] }],
-  });
-  try {
-    await openStudio(page, stack);
-    await page.evaluate(() => { L = [newLayer({ col: [[0, 0, 255]] })]; focus = 0; checked.clear(); renderAll(); changed(); });
-    await openBuilder(page);
-    const runs = where(page).locator('optgroup[label="Runs · E2E Where"] option');
-    await expect(runs).toHaveText(["Roof left · LEDs 0–149", "Roof right · LEDs 150–299"]);
-    await expect(where(page).locator('optgroup[label="Sections · E2E Where"] option')).toHaveText(["Windows · LEDs 200–229, 10–29"]);
-    await expect(where(page)).toHaveValue("all");
-    await page.evaluate(() => { colors = ["#ff0000", "#00ff00"]; cells = [0, 1, -1]; renderCells(); });
-    await where(page).selectOption(`s:${lay.id}:s1`);
-    await expect(result(page)).toHaveValue("add");
-    await expect(page.locator("#unitinfo")).toContainText("makes 4 layers");
-    // the preview strip shows the whole strip: the pattern lit inside the section, the build dimmed outside it
-    const px = await page.evaluate(() => {
-      const cv = $("#tile"), ctx = cv.getContext("2d"), k = cv.width / COUNT, y = Math.round(4 * devicePixelRatio);
-      const at = p => [...ctx.getImageData(Math.floor((p + .5) * k), y, 1, 1).data].slice(0, 3);
-      return { in0: at(10), in1: at(11), off: at(12), out: at(100) };
-    });
-    expect(px.in0).toEqual([255, 0, 0]);
-    expect(px.in1).toEqual([0, 255, 0]);
-    expect(px.off).toEqual([0, 0, 255]);                     // the pattern's gap shows the build below
-    expect(px.out[2]).toBeGreaterThan(0); expect(px.out[2]).toBeLessThan(255);   // outside: the build, dimmed
-    await result(page).selectOption("replace");
-    await page.locator("#puse").click();
-    await expect(page.locator("#patdlg")).toBeHidden();
-    await page.locator("#send").click();
-    await expect(page.locator("#sendstate")).toContainText("The lights are showing your build");
-    const segs = (await stack.emuState(KEY)).state.seg.filter(s => s.stop > s.start).map(s => ({ start: s.start, stop: s.stop, grp: s.grp, spc: s.spc }));
-    expect(segs).toEqual([
-      { start: 10, stop: 30, grp: 1, spc: 2 }, { start: 11, stop: 30, grp: 1, spc: 2 },
-      { start: 200, stop: 230, grp: 1, spc: 2 }, { start: 201, stop: 230, grp: 1, spc: 2 },
-    ]);
-    // a run: one range; too many layers for the controller is refused with a warning
-    await openBuilder(page);
-    await where(page).selectOption(`r:${lay.id}:r2`);
-    await expect(result(page)).toHaveValue("add");
-    const max = await page.evaluate(() => MAXSEG);
-    await page.evaluate(n => { colors = Array.from({ length: n }, (_, i) => "#" + (0x100000 + i * 4099).toString(16).slice(-6)); cells = colors.map((_, i) => i); renderCells(); }, max - 1);
-    await expect(page.locator("#pmsg")).toContainText(`This controller allows ${max} layers`);
-    await page.locator("#puse").click();
-    await expect(status(page)).toContainText(`this controller allows ${max}`);
-    await expect(page.locator("#patdlg")).toBeVisible();
-    await page.locator("#closepat").click();
-  } finally {
-    await page.goto("about:blank");      // the studio's shape view would reload the deleted layout (404)
-    await stack.api("DELETE", `/api/layouts/${lay.id}`);
-  }
 });
