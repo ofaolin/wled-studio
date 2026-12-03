@@ -8,6 +8,7 @@
 //   const { controllers } = await api.controllers.list();
 //   await api.controllers.power(id, true);
 //   const presets = await wled(id).presets();
+//   await api.devices.command(deviceId, { on: true, brightness: 128 });
 
 export class ApiError extends Error {
   constructor(message, { status = 0, data = null, path = "" } = {}) {
@@ -99,7 +100,22 @@ export const api = {
   },
   ha: {
     test: () => post("/api/ha/test", {}, { timeout: 15000 }),
+    /** → { entities: [{ entity_id, name, state, domain, supports?, effect_list?, device_class?, group? }] } */
     entities: async (domain = "switch,light,input_boolean") => ({ entities: arr(await get(`/api/ha/entities?domain=${enc(domain)}`, { timeout: 15000 }), "entities") }),
+  },
+
+  /** Home Assistant devices (lights, switches, outlets, fans) on the dashboard and in schedules */
+  devices: {
+    /** → { devices: Device[] } */
+    list: async () => ({ devices: arr(await get("/api/devices"), "devices") }),
+    create: body => post("/api/devices", body, { timeout: 15000 }),
+    update: (id, body) => patch(`/api/devices/${enc(id)}`, body, { timeout: 15000 }),
+    remove: id => del(`/api/devices/${enc(id)}`),
+    reorder: ids => post("/api/devices/reorder", { ids }),
+    /** → { [id]: DeviceStatus } */
+    status: () => get("/api/devices/status"),
+    /** body { on?, brightness?, rgb?, kelvin?, effect?, entity_id?, transition? } → DeviceStatus */
+    command: (id, body) => post(`/api/devices/${enc(id)}/command`, body, { timeout: 20000 }),
   },
 
   layouts: {

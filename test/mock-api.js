@@ -44,13 +44,29 @@ let log = [
   { at: new Date(Date.now() - 20 * 3600e3).toISOString(), kind: "schedule", scheduleId: "s_1", ok: true, msg: "Evening lights on: 2 controllers on" },
   { at: new Date(Date.now() - 26 * 3600e3).toISOString(), kind: "power", controllerId: "c_tree", ok: true, msg: "Front tree turned on (outlet, booted in 7 s)" },
 ];
+// Home Assistant entities (lights carry their light attributes, like HA's states)
+const NOSUP = { brightness: false, rgb: false, kelvin: false, effect: false };
+const GOVEE_FX = ["Sunrise", "Sunset", "Aurora", "Rainbow", "Fireworks", "Candlelight", "Snowflake", "Christmas", "Halloween", "Party", "Breathe", "Ocean"];
 const haEntities = [
-  { entity_id: "switch.tree_outlet", name: "Tree outlet", state: "on" },
-  { entity_id: "switch.porch_outlet", name: "Porch outlet", state: "off" },
-  { entity_id: "switch.garage_plug", name: "Garage smart plug", state: "on" },
-  { entity_id: "light.patio_string", name: "Patio string lights", state: "off" },
+  { entity_id: "switch.tree_outlet", name: "Tree outlet", state: "on", device_class: "outlet" },
+  { entity_id: "switch.porch_outlet", name: "Porch outlet", state: "off", device_class: "outlet" },
+  { entity_id: "switch.garage_plug", name: "Garage smart plug", state: "on", device_class: "outlet" },
+  { entity_id: "light.patio_string", name: "Patio string lights", state: "off", brightness: 180, rgb: null, kelvin: null, effect: null, supports: { ...NOSUP, brightness: true } },
+  { entity_id: "light.govee_porch_strip", name: "Govee porch strip", state: "on", brightness: 200, rgb: [255, 120, 30], kelvin: null, effect: null, supports: { brightness: true, rgb: true, kelvin: true, effect: true }, effect_list: GOVEE_FX, min_kelvin: 2000, max_kelvin: 9000 },
+  ...[1, 2, 3].map(i => ({ entity_id: `light.govee_strip_seg_${i}`, name: `Govee strip segment ${i}`, state: "on", brightness: 255, rgb: [[255, 0, 0], [0, 255, 40], [255, 255, 255]][i - 1], kelvin: null, effect: null, supports: { brightness: true, rgb: true, kelvin: false, effect: false }, group: "Govee strip" })),
+  { entity_id: "light.hue_lamp", name: "Hue lamp", state: "off", brightness: 120, rgb: null, kelvin: 2700, effect: null, supports: { brightness: true, rgb: false, kelvin: true, effect: false }, min_kelvin: 2200, max_kelvin: 6500 },
+  { entity_id: "switch.patio_plug", name: "Patio plug", state: "off", device_class: "outlet" },
   { entity_id: "input_boolean.holiday_mode", name: "Holiday mode", state: "on" },
+  { entity_id: "fan.porch_fan", name: "Porch fan", state: "off" },
 ];
+for (const e of haEntities) { e.supports ||= { ...NOSUP }; e.effect_list ||= []; }
+let devices = EMPTY ? [] : [
+  { id: "d_govee", name: "Porch strip", color: "#ff8a3d", order: 0, entities: ["light.govee_porch_strip"] },
+  { id: "d_segs", name: "Govee strip", color: "#c04dff", order: 1, entities: ["light.govee_strip_seg_1", "light.govee_strip_seg_2", "light.govee_strip_seg_3"] },
+  { id: "d_hue", name: "Hue lamp", color: "#f0b44c", order: 2, entities: ["light.hue_lamp"] },
+  { id: "d_patio", name: "Patio plug", color: "#4cc38a", order: 3, entities: ["switch.patio_plug"] },
+];
+const haCalls = [];
 const discoverable = [
   { host: "192.168.1.50", name: "Roofline", mac: "a8032a1b2c3d" },
   { host: "192.168.1.63", name: "WLED-Kitchen", mac: "a8032a9f8e7d" },
@@ -163,6 +179,31 @@ function nextTimes(s, days) {
   return out;
 }
 
+/* ------------------------------------------------- Home Assistant devices */
+const DOMAINS = ["light", "switch", "input_boolean", "fan"];
+function checkDevice(b) {
+  if (!b.name || !String(b.name).trim()) return "Give the device a name";
+  if (!Array.isArray(b.entities) || !b.entities.length || b.entities.length > 16) return "Choose 1 to 16 Home Assistant entities";
+  const bad = b.entities.find(id => !DOMAINS.includes(String(id).split(".")[0]));
+  if (bad) return `${bad} can't be used: only lights, switches, input booleans and fans`;
+  const missing = b.entities.find(id => !haEntities.some(e => e.entity_id === id));
+  if (missing) return `${missing} isn't in Home Assistant`;
+  return null;
+}
+function deviceStatus(d) {
+  const ents = d.entities.map(id => {
+    const e = haEntities.find(x => x.entity_id === id);
+    if (!e) return { entity_id: id, name: id, state: "unavailable", available: false, on: null, brightness: null, rgb: null, kelvin: null, effect: null, supports: { ...NOSUP }, effect_list: [], min_kelvin: null, max_kelvin: null };
+    const available = e.state !== "unavailable", on = available ? e.state === "on" : null;
+    return { entity_id: id, name: e.name, state: e.state, available, on, brightness: on && e.supports.brightness ? e.brightness : null,
+      rgb: on ? e.rgb || null : null, kelvin: on ? e.kelvin || null : null, effect: on ? e.effect || null : null,
+      supports: e.supports, effect_list: e.effect_list, min_kelvin: e.min_kelvin ?? null, max_kelvin: e.max_kelvin ?? null };
+  });
+  const avail = ents.filter(e => e.available);
+  return { id: d.id, kind: d.entities.every(id => id.startsWith("light.")) ? "light" : "switch", available: avail.length > 0,
+    on: avail.length ? avail.some(e => e.on) : null, entities: ents, updatedAt: now() };
+}
+
 /* ------------------------------------------------------------ /api/* */
 async function handleApi(req, res, u) {
   const p = u.pathname, m = req.method;
@@ -244,7 +285,57 @@ async function handleApi(req, res, u) {
     return send(res, 200, { location: settings.location, ha: settings.ha ? { url: settings.ha.url, tokenSet: !!settings.ha.token } : null });
   }
   if (p === "/api/ha/test") { await sleep(800); return settings.ha?.url ? send(res, 200, settings.ha.token ? { ok: true, version: "2024.11.3" } : { ok: false, error: "401 Unauthorized: check the access token" }) : send(res, 200, { ok: false, error: "Home Assistant isn't set up yet" }); }
-  if (p === "/api/ha/entities") { const doms = (u.searchParams.get("domain") || "").split(",").filter(Boolean); return send(res, 200, { entities: haEntities.filter(e => !doms.length || doms.includes(e.entity_id.split(".")[0])).map(e => ({ ...e, state: e.entity_id === "switch.tree_outlet" ? outletState.c_tree : e.entity_id === "switch.porch_outlet" ? outletState.c_porch : e.state })) }); }
+  if (p === "/api/ha/entities") { const doms = (u.searchParams.get("domain") || "").split(",").filter(Boolean); return send(res, 200, { entities: haEntities.filter(e => !doms.length || doms.includes(e.entity_id.split(".")[0])).map(e => ({ entity_id: e.entity_id, name: e.name, domain: e.entity_id.split(".")[0], supports: e.supports, effect_list: e.effect_list, device_class: e.device_class, group: e.group, min_kelvin: e.min_kelvin, max_kelvin: e.max_kelvin, state: e.entity_id === "switch.tree_outlet" ? outletState.c_tree : e.entity_id === "switch.porch_outlet" ? outletState.c_porch : e.state })) }); }
+
+  if (p === "/api/devices" && m === "GET") return send(res, 200, { devices });
+  if (p === "/api/devices/status") return send(res, 200, Object.fromEntries(devices.map(d => [d.id, deviceStatus(d)])));
+  if (p === "/api/devices" && m === "POST") {
+    const b = await json(req), err = checkDevice(b); if (err) return send(res, 400, { error: err });
+    const d = { id: uid("d"), name: b.name.trim(), color: b.color || "#6aa8ff", order: devices.length, entities: b.entities };
+    devices.push(d); emit("devices", { devices }); emit("device", deviceStatus(d)); return send(res, 200, d);
+  }
+  if (p === "/api/devices/reorder" && m === "POST") {
+    const { ids = [] } = await json(req); ids.forEach((id, i) => { const d = devices.find(x => x.id === id); if (d) d.order = i; });
+    devices.sort((a, b) => a.order - b.order); emit("devices", { devices }); return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/devices\/([^/]+)\/command$/)) && m === "POST") {
+    const d = devices.find(x => x.id === mm[1]); if (!d) return send(res, 404, { error: "no such device" });
+    if (!settings.ha?.token) return send(res, 503, { error: "Home Assistant isn't connected" });
+    const b = await json(req);
+    for (const id of b.entity_id ? [b.entity_id] : d.entities) {
+      const e = haEntities.find(x => x.entity_id === id); if (!e || e.state === "unavailable") continue;
+      const isLight = id.startsWith("light.");
+      const on = b.on ?? (isLight && (b.brightness != null || b.rgb || b.kelvin || b.effect) ? true : undefined);
+      if (on === undefined) continue;
+      haCalls.push({ at: now(), service: `${id.split(".")[0]}.${on ? "turn_on" : "turn_off"}`, entity_id: id, data: b });
+      e.state = on ? "on" : "off";
+      if (on && isLight) {
+        if (b.brightness != null && e.supports.brightness) e.brightness = b.brightness;
+        if (b.rgb && e.supports.rgb) { e.rgb = b.rgb; e.kelvin = null; e.effect = null; }
+        if (b.kelvin && e.supports.kelvin) { e.kelvin = b.kelvin; e.rgb = null; e.effect = null; }
+        if (b.effect && e.supports.effect) e.effect = b.effect;
+      }
+    }
+    await sleep(250);
+    devices.filter(x => x.entities.some(id => (b.entity_id ? [b.entity_id] : d.entities).includes(id))).forEach(x => x !== d && emit("device", deviceStatus(x)));
+    const st = deviceStatus(d); emit("device", st); return send(res, 200, st);
+  }
+  if ((mm = p.match(/^\/api\/devices\/([^/]+)$/))) {
+    const d = devices.find(x => x.id === mm[1]); if (!d) return send(res, 404, { error: "no such device" });
+    if (m === "GET") return send(res, 200, d);
+    if (m === "PATCH") { const b = await json(req), err = checkDevice({ ...d, ...b }); if (err) return send(res, 400, { error: err }); Object.assign(d, b, { id: d.id }); emit("devices", { devices }); emit("device", deviceStatus(d)); return send(res, 200, d); }
+    if (m === "DELETE") {
+      devices = devices.filter(x => x !== d);
+      let touched = false; for (const s of schedules) if (s.devices?.includes(d.id)) { s.devices = s.devices.filter(x => x !== d.id); touched = true; }
+      emit("devices", { devices }); if (touched) emit("schedules", { schedules }); return send(res, 200, { ok: true });
+    }
+  }
+  if (p === "/__mock/calls") return send(res, 200, { calls: haCalls });
+  if (p === "/__mock/set" && m === "POST") {    // { entity_id, state?, brightness?, rgb?, ... } — an outside change in HA
+    const b = await json(req), e = haEntities.find(x => x.entity_id === b.entity_id); if (!e) return send(res, 404, { error: "no such entity" });
+    Object.assign(e, b); for (const d of devices) if (d.entities.includes(e.entity_id)) emit("device", deviceStatus(d));
+    return send(res, 200, e);
+  }
 
   if (p === "/api/layouts" && m === "GET") return send(res, 200, { layouts: layouts.map(l => ({ id: l.id, name: l.name, updatedAt: l.updatedAt, controllers: [...new Set((l.runs || []).map(r => r.controllerId))] })) });
   if (p === "/api/layouts" && m === "POST") { const l = { ...(await json(req)), id: uid("l"), updatedAt: now() }; layouts.push(l); emit("layouts", { id: l.id }); return send(res, 200, l); }
@@ -403,7 +494,7 @@ function onUpgrade(req, sock) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, "http://x");
-    if (u.pathname.startsWith("/api/")) return await handleApi(req, res, u);
+    if (u.pathname.startsWith("/api/") || u.pathname.startsWith("/__mock/")) return await handleApi(req, res, u);
     const m = u.pathname.match(/^\/c\/([^/]+)(\/.*)?$/);
     if (m) return await handleWled(req, res, m[1], (m[2] || "/") + u.search);
     let fp = decodeURIComponent(u.pathname); if (fp.endsWith("/")) fp += "index.html";

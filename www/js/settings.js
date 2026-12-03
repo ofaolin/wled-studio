@@ -1,16 +1,18 @@
-// Settings: controllers, Home Assistant, location, color sets (holidays + teams), about.
+// Settings: controllers, Home Assistant, Home Assistant devices, location, color sets (holidays + teams), about.
 import { mountShell } from "./shell.js";
 import { api } from "./api.js";
 import { subscribe } from "./sse.js";
 import { icon, esc, h, toast, fmt, withBusy, confirmDialog, debounce } from "./ui.js";
 import { openControllerDialog } from "./controller-dialog.js";
+import { openDeviceDialog } from "./device-dialog.js";
+import { deviceIcon, statusLabel } from "./device-util.js";
 import { sunTimes } from "./sun.js";
 import { holidayPicker, teamPicker, saveColorSets } from "./colorset-picker.js";
 import { resolve } from "./colorsets/index.js";
 
 const setupAgain = h("a", { class: "btn btn-subtle", href: "setup.html?step=welcome", "data-setup-again": "" }); setupAgain.innerHTML = `${icon("sparkle")}<span>Run setup again</span>`;
-const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant outlets, your location and color sets.", actions: [setupAgain] });
-const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["about", "About", "info"]];
+const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant, your location and color sets.", actions: [setupAgain] });
+const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["devices", "Devices", "bulb"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["about", "About", "info"]];
 main.insertAdjacentHTML("beforeend", `
   <div class="settings">
     <nav class="settings-nav" aria-label="Settings sections">${SECTIONS.map(([id, n, ic]) => `<a href="#${id}" data-sec="${id}">${icon(ic)}<span>${n}</span></a>`).join("")}</nav>
@@ -33,6 +35,11 @@ main.insertAdjacentHTML("beforeend", `
           <div class="row wrap"><button class="btn btn-primary" type="submit" data-ha-save>Save</button><button class="btn" type="button" data-ha-test>${icon("refresh")}<span>Test connection</span></button>
             <span class="spacer"></span><span class="small dim" id="ha-state"></span></div>
         </form>
+      </section>
+      <section class="settings-sec" id="devices" aria-labelledby="h-dev">
+        <div class="sec-head"><div><h2 id="h-dev">Home Assistant devices</h2><p class="sec-sub">Lights, plugs, toggles and fans switched through Home Assistant. They show on the dashboard and in schedules.</p></div>
+          <button class="btn btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div>
+        <div class="list" id="dev-list" aria-busy="true"><div class="ctl-row"><span></span><span class="sk-block" style="height:12px"></span><div><div class="sk-line" style="width:40%"></div><div class="sk-line" style="width:60%;margin-top:8px"></div></div></div></div>
       </section>
       <section class="settings-sec" id="location" aria-labelledby="h-loc">
         <div class="sec-head"><div><h2 id="h-loc">Location</h2><p class="sec-sub">Used for sunrise and sunset schedules. Stays on your server.</p></div></div>
@@ -73,7 +80,7 @@ main.insertAdjacentHTML("beforeend", `
     </div>
   </div>`);
 const $ = s => main.querySelector(s);
-let controllers = [], statuses = {}, settings = null;
+let controllers = [], statuses = {}, settings = null, devices = [], devStatus = {}, schedules = [], devLoaded = false;
 
 /* ------------------------------------------- section nav highlight */
 const navLinks = [...main.querySelectorAll("[data-sec]")];
@@ -170,12 +177,96 @@ $("#ctl-list").addEventListener("dragend", () => { dragId = null; main.querySele
 const add = () => openControllerDialog({ onSaved: loadControllers });
 main.querySelector(".sec-head [data-add]").onclick = add;
 
+/* ------------------------------------------- Home Assistant devices */
+const devBox = () => $("#dev-list");
+async function loadDevices() {
+  try {
+    const [d, s, sc] = await Promise.all([api.devices.list(), api.devices.status().catch(() => ({})), api.schedules.list().catch(() => ({ schedules: [] }))]);
+    devices = d.devices.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); devStatus = s || {}; schedules = sc.schedules; devLoaded = true;
+    renderDevices();
+  } catch (e) {
+    const box = devBox(); box.className = "list"; box.setAttribute("aria-busy", "false");
+    box.innerHTML = `<div class="list-item"><span class="bad">${icon("warning")}</span><span class="grow">Couldn't load devices: ${esc(e.message)}</span><button class="btn btn-sm" data-retry>Retry</button></div>`;
+    box.querySelector("[data-retry]").onclick = ev => withBusy(ev.currentTarget, loadDevices());
+  }
+}
+function devState(d) {
+  const [state, label] = statusLabel(devStatus[d.id]);
+  return `<span class="ctl-st"><span class="status-dot" data-state="${state}"></span>${esc(state === "offline" ? "Unavailable in Home Assistant" : label)}</span>`;
+}
+function renderDevices() {
+  const box = devBox(); box.setAttribute("aria-busy", "false");
+  if (!devices.length) {
+    const ha = settings?.ha?.url && settings?.ha?.tokenSet;
+    box.className = "empty compact card";
+    box.innerHTML = `<div class="empty-art">${icon("bulb", { size: 48 })}</div><div class="empty-title">No devices yet</div>
+      <p class="empty-text">${ha ? "Add Govee or Hue lights, smart strips, plugs and fans from Home Assistant." : "Connect Home Assistant above, then add its lights, plugs and fans here."}</p>
+      ${ha ? `<div class="empty-actions"><button class="btn btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div>` : ""}`;
+    return;
+  }
+  box.className = "list";
+  box.innerHTML = devices.map((d, i) => {
+    const n = d.entities.length, used = schedules.filter(s => s.devices?.includes(d.id)).length;
+    return `<div class="ctl-row dev-row" data-id="${esc(d.id)}" draggable="true">
+      <span class="drag-handle" aria-hidden="true" title="Drag to reorder">${icon("drag")}</span>
+      <span class="swatch" style="background:${esc(d.color)}"></span>
+      <div class="list-item-main"><span class="list-item-title"><span class="dev-row-ic">${icon(deviceIcon(d))}</span> ${esc(d.name)}</span>
+        <span class="list-item-sub">${devState(d)}<span class="faint">·</span><span class="mono" title="${esc(d.entities.join(", "))}">${esc(n === 1 ? d.entities[0] : `${n} entities`)}</span>${used ? `<span class="faint">·</span><span>${icon("clock")} ${fmt.plural(used, "schedule")}</span>` : ""}</span></div>
+      <div class="row-actions">
+        <button class="icon-btn icon-btn-sm ghost" type="button" data-up aria-label="Move ${esc(d.name)} up" ${i === 0 ? "disabled" : ""}>${icon("chevron-up")}</button>
+        <button class="icon-btn icon-btn-sm ghost" type="button" data-down aria-label="Move ${esc(d.name)} down" ${i === devices.length - 1 ? "disabled" : ""}>${icon("chevron-down")}</button>
+        <button class="icon-btn icon-btn-sm ghost" type="button" data-edit aria-label="Edit ${esc(d.name)}">${icon("edit")}</button>
+        <button class="icon-btn icon-btn-sm ghost btn-danger" type="button" data-del aria-label="Remove ${esc(d.name)}">${icon("trash")}</button>
+      </div></div>`;
+  }).join("");
+}
+async function reorderDevices(ids) {
+  const before = devices.slice();
+  devices = ids.map(id => devices.find(d => d.id === id)); renderDevices();
+  try { await api.devices.reorder(ids); } catch (e) { devices = before; renderDevices(); toast("Couldn't reorder: " + e.message, { kind: "error" }); }
+}
+const addDev = () => openDeviceDialog({ onSaved: loadDevices });
+main.querySelector("#devices").addEventListener("click", async e => {
+  if (e.target.closest("[data-add-dev]")) return addDev();
+  const row = e.target.closest(".dev-row[data-id]"); if (!row) return;
+  const d = devices.find(x => x.id === row.dataset.id), i = devices.indexOf(d), ids = devices.map(x => x.id);
+  if (e.target.closest("[data-up]") && i > 0) { [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; await reorderDevices(ids); main.querySelector(`.dev-row[data-id="${CSS.escape(d.id)}"] [data-up]`)?.focus(); }
+  if (e.target.closest("[data-down]") && i < ids.length - 1) { [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; await reorderDevices(ids); main.querySelector(`.dev-row[data-id="${CSS.escape(d.id)}"] [data-down]`)?.focus(); }
+  if (e.target.closest("[data-edit]")) openDeviceDialog({ device: d, onSaved: loadDevices });
+  if (e.target.closest("[data-del]")) {
+    const used = schedules.filter(s => s.devices?.includes(d.id));
+    const names = used.slice(0, 3).map(s => `“${s.name}”`).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
+    const message = "It leaves the dashboard. Nothing changes in Home Assistant." + (used.length ? ` It's also taken out of ${fmt.plural(used.length, "schedule")}: ${names}.` : "");
+    if (!(await confirmDialog({ title: `Remove ${d.name}?`, message, confirmLabel: "Remove", danger: true }))) return;
+    try { await api.devices.remove(d.id); toast(`Removed ${d.name}`); loadDevices(); } catch (err) { toast(err.message, { kind: "error" }); }
+  }
+});
+{
+  let dragDev = null;
+  const box = () => devBox();
+  main.querySelector("#devices").addEventListener("dragstart", e => { const r = e.target.closest(".dev-row[data-id]"); if (!r) return; dragDev = r.dataset.id; r.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragDev); });
+  main.querySelector("#devices").addEventListener("dragover", e => {
+    const r = e.target.closest(".dev-row[data-id]"); if (!r || !dragDev) return; e.preventDefault();
+    const after = e.clientY > r.getBoundingClientRect().top + r.offsetHeight / 2;
+    box().querySelectorAll(".drop-before,.drop-after").forEach(x => x.classList.remove("drop-before", "drop-after"));
+    r.classList.add(after ? "drop-after" : "drop-before");
+  });
+  main.querySelector("#devices").addEventListener("drop", e => {
+    const r = e.target.closest(".dev-row[data-id]"); if (!r || !dragDev) return; e.preventDefault();
+    const after = r.classList.contains("drop-after"), ids = devices.map(d => d.id).filter(id => id !== dragDev);
+    let at = ids.indexOf(r.dataset.id); if (after) at++;
+    ids.splice(at, 0, dragDev); dragDev = null; reorderDevices(ids);
+  });
+  main.querySelector("#devices").addEventListener("dragend", () => { dragDev = null; box().querySelectorAll(".dragging,.drop-before,.drop-after").forEach(x => x.classList.remove("dragging", "drop-before", "drop-after")); });
+}
+
 /* ------------------------------------------- settings: HA + location */
 async function loadSettings() {
   try {
     settings = await api.settings.get();
     $("#ha-url").value = settings.ha?.url || "";
     renderHaState();
+    if (devLoaded && !devices.length) renderDevices();
     $("#lat").value = settings.location?.lat ?? ""; $("#lon").value = settings.location?.lon ?? "";
     renderSun();
     initColorSets();
@@ -291,5 +382,8 @@ api.health().then(r => {
 
 subscribe("status", s => { if (s?.id) { statuses[s.id] = s; if (!document.querySelector(".dragging")) renderControllers(); } });
 subscribe("controllers", () => loadControllers());
-loadControllers(); loadSettings();
+subscribe("devices", () => loadDevices());
+subscribe("schedules", () => { if (devices.length) loadDevices(); });
+subscribe("device", s => { if (s?.id && devices.some(d => d.id === s.id)) { devStatus[s.id] = s; if (!document.querySelector(".dev-row.dragging")) renderDevices(); } });
+loadControllers(); loadSettings(); loadDevices();
 if (location.hash) setTimeout(() => document.getElementById(location.hash.slice(1))?.scrollIntoView(), 50);

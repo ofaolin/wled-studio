@@ -1,5 +1,6 @@
 // Dashboard: a card per controller (status, outlet, power, brightness, live
-// strip, quick presets), all on/off, what's coming up next.
+// strip, quick presets), Home Assistant devices below them (device-card.js),
+// all on/off, what's coming up next.
 import { mountShell, setPageActions } from "./shell.js";
 import { api, wled } from "./api.js";
 import { subscribe } from "./sse.js";
@@ -10,6 +11,9 @@ import { createHouseView } from "./house-view.js";
 import { presetList, cachedPresets } from "./presets.js";
 import { triggerText, actionText, actionIcon, triggerIcon } from "./schedule-util.js";
 import { openControllerDialog } from "./controller-dialog.js";
+import { makeDeviceCard } from "./device-card.js";
+import { openDeviceDialog } from "./device-dialog.js";
+import { studioGroups } from "./colorsets/index.js";
 
 const main = mountShell({ page: "dashboard", title: "Dashboard", subtitle: "Every controller in the house, at a glance." });
 
@@ -24,6 +28,11 @@ main.insertAdjacentHTML("beforeend", `
     <section class="dash-main" aria-labelledby="ctl-h">
       <h2 id="ctl-h" class="sr-only">Controllers</h2>
       <div class="card-grid" id="cards" aria-busy="true"></div>
+      <section class="dev-sec" id="dev-sec" aria-labelledby="dev-h" hidden>
+        <div class="dev-sec-head"><h2 id="dev-h" class="px-label">Home Assistant</h2><span class="dev-sec-sub" id="dev-sub"></span><span class="spacer"></span>
+          <button class="btn btn-sm btn-ghost" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div>
+        <div class="dev-grid" id="dev-cards"></div>
+      </section>
     </section>
     <aside class="dash-side" aria-label="Schedules and activity">
       <section class="card side-card">
@@ -39,21 +48,27 @@ main.insertAdjacentHTML("beforeend", `
 
 const cardsEl = main.querySelector("#cards");
 let controllers = [], statuses = {}, schedules = [], loaded = false;
+let devices = [], devStatus = {}, settings = null, colorSetList = [];
 const cards = new Map();          // id → card api
+const devCards = new Map();       // device id → card api
 const house = createHouseView(main.querySelector("#house"), { controllers: () => controllers, status: id => statuses[id] });
 
 /* ---------------------------------------------------------- data */
 async function loadAll() {
   try {
-    const [c, s, st] = await Promise.all([api.controllers.list(), api.status().catch(() => ({})), api.settings.get().catch(() => null)]);
+    const [c, s, st, dv, ds] = await Promise.all([api.controllers.list(), api.status().catch(() => ({})), api.settings.get().catch(() => null),
+      api.devices.list().catch(() => null), api.devices.status().catch(() => ({}))]);
     controllers = c.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     statuses = s || {};
+    if (dv) devices = sortDevices(dv.devices);
+    devStatus = ds || {};
+    settings = st; colorSetList = colorSetsFrom(st?.colorSets);
     // a fresh install (no controllers, setup never started) goes to the setup wizard
-    if (st && !st.onboarded && !st.setupStep && !controllers.length && !loaded) { location.replace("setup.html"); return; }
+    if (st && !st.onboarded && !st.setupStep && !controllers.length && !devices.length && !loaded) { location.replace("setup.html"); return; }
     if (st) setupBanner(st);
     loaded = true;
     try { localStorage.setItem(SK_KEY, String(controllers.length)); } catch {}
-    renderCards();
+    renderCards(); renderDevices();
   } catch (e) {
     cardsEl.setAttribute("aria-busy", "false");
     cardsEl.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="empty-art">${icon("wifi-off", { size: 64 })}</div>
@@ -73,18 +88,19 @@ async function loadSide() {
         <li><span class="tl-time"><b>${esc(fmt.time(at))}</b><span>${esc(fmt.day(at))}</span></span>
           <span class="tl-ic">${icon(actionIcon(s.action))}</span>
           <span class="tl-main"><span class="truncate tl-name">${esc(s.name)}</span>
-            <span class="tl-sub">${esc(actionText(s.action, ps => nameFor(s.controllers[0], ps)))} · ${s.controllers.map(id => dotFor(id)).join("")}</span></span></li>`).join("")}</ol>`
+            <span class="tl-sub">${esc(actionText(s.action, ps => nameFor(s.controllers[0], ps)))} · ${(s.controllers || []).map(id => dotFor(id)).join("")}${(s.devices || []).map(id => devDotFor(id)).join("")}</span></span></li>`).join("")}</ol>`
       : `<div class="empty compact"><div class="empty-text">Nothing scheduled this week.</div><a class="btn btn-sm" href="schedules.html#new">${icon("plus")}<span>New schedule</span></a></div>`;
   } catch (e) { up.innerHTML = `<p class="small bad">Couldn't load schedules: ${esc(e.message)}</p>`; }
   try {
     const { entries } = await api.log(6);
-    act.innerHTML = entries.length ? `<ul class="activity">${entries.map(en => `<li><span class="status-dot" data-state="${en.ok ? "online" : "error"}"></span>
+    act.innerHTML = entries.length ? `<ul class="activity">${entries.map(en => `<li><span class="status-dot" data-state="${en.ok ? "online" : "error"}" title="${esc(en.deviceId ? devices.find(d => d.id === en.deviceId)?.name || "" : en.controllerId ? controllers.find(c => c.id === en.controllerId)?.name || "" : "")}"></span>
         <span class="grow"><span class="act-msg">${esc(en.msg)}</span><span class="act-at">${esc(fmt.relTime(en.at))}</span></span></li>`).join("")}</ul>`
       : `<p class="small dim">No activity yet.</p>`;
   } catch (e) { act.innerHTML = `<p class="small bad">Couldn't load activity: ${esc(e.message)}</p>`; }
 }
 const nameFor = (cid, ps) => cachedPresets(cid)?.list?.find(p => p.id === ps)?.name;
 const dotFor = id => { const c = controllers.find(x => x.id === id); return c ? `<span class="mini-dot" style="background:${esc(c.color)}" title="${esc(c.name)}"></span>` : ""; };
+const devDotFor = id => { const d = devices.find(x => x.id === id); return d ? `<span class="mini-dot is-dev" style="background:${esc(d.color)}" title="${esc(d.name)}"></span>` : ""; };
 
 /* ------------------------------------------------- setup banner */
 // Not set up yet but already in use (an upgrade from before the setup wizard, or setup
@@ -111,7 +127,16 @@ function setupBanner(st) {
 /* --------------------------------------------------------- cards */
 function renderCards() {
   cardsEl.setAttribute("aria-busy", "false");
-  allOn.disabled = allOff.disabled = !controllers.length;
+  allOn.disabled = allOff.disabled = !controllers.length && !devices.length;
+  if (!controllers.length && devices.length) {
+    // only Home Assistant devices so far: a slim invitation instead of the big empty state
+    for (const c of cards.values()) c.destroy(); cards.clear();
+    cardsEl.innerHTML = `<div class="card house-invite dash-ctl-invite" style="grid-column:1/-1"><span class="house-invite-art">${icon("controller", { size: 24 })}</span>
+      <div class="house-invite-text"><b>No WLED controllers yet</b><span>Add your WLED lights to see them here with live previews and scenes.</span></div>
+      <div class="house-invite-actions"><button class="btn btn-sm btn-primary" type="button" data-add>${icon("plus")}<span>Add controller</span></button></div></div>`;
+    cardsEl.querySelector("[data-add]").onclick = () => openControllerDialog({ onSaved: () => loadAll() });
+    return;
+  }
   if (!controllers.length) {
     for (const c of cards.values()) c.destroy(); cards.clear();
     cardsEl.innerHTML = `<div class="empty dash-empty" style="grid-column:1/-1">
@@ -338,15 +363,59 @@ function makeCard(ctl) {
   return api_;
 }
 
+/* ------------------------------------------- Home Assistant devices */
+const devSec = main.querySelector("#dev-sec"), devEl = main.querySelector("#dev-cards");
+const sortDevices = l => l.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+// the user's color sets for light cards: the next holiday's first two sets and the first team's colors
+function colorSetsFrom(cs) {
+  try {
+    const groups = studioGroups(cs, new Date()), out = [];
+    const hol = groups.find(g => g[0] !== "Teams"), teams = groups.find(g => g[0] === "Teams");
+    if (hol) Object.entries(hol[1]).slice(0, 2).forEach(([n, c]) => out.push({ name: `${hol[0]} · ${n}`, colors: c.slice(0, 6) }));
+    if (teams) Object.entries(teams[1]).slice(0, 1).forEach(([n, c]) => out.push({ name: n, colors: c.slice(0, 6) }));
+    return out;
+  } catch { return []; }
+}
+const editDevice = d => openDeviceDialog({ device: d, onSaved: () => loadAll() });
+const addDevice = () => openDeviceDialog({ onSaved: () => loadAll() });
+function renderDevices() {
+  const haOn = !!(settings?.ha?.url && settings?.ha?.tokenSet);
+  devSec.hidden = !devices.length && !haOn;
+  const ids = new Set(devices.map(d => d.id));
+  for (const [id, c] of devCards) if (!ids.has(id)) { c.destroy(); devCards.delete(id); }
+  main.querySelector("#dev-sub").textContent = devices.length ? fmt.plural(devices.length, "device") : "";
+  if (!devices.length) {
+    devEl.innerHTML = `<div class="card house-invite dev-invite"><span class="house-invite-art">${icon("bulb", { size: 24 })}</span>
+      <div class="house-invite-text"><b>Other lights &amp; plugs</b><span>Govee and Hue lights, smart plugs, fans: anything Home Assistant switches can sit here and in schedules.</span></div>
+      <div class="house-invite-actions"><button class="btn btn-sm btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div></div>`;
+    return;
+  }
+  devEl.querySelector(".dev-invite")?.remove();
+  devices.forEach((d, i) => {
+    let card = devCards.get(d.id);
+    if (!card) { card = makeDeviceCard(d, { onEdit: editDevice, colorSets: () => colorSetList }); devCards.set(d.id, card); }
+    else card.setDevice(d);
+    card.setStatus(devStatus[d.id]);
+    if (devEl.children[i] !== card.el) devEl.insertBefore(card.el, devEl.children[i] || null);
+  });
+}
+devSec.addEventListener("click", e => { if (e.target.closest("[data-add-dev]")) addDevice(); });
+
 /* ---------------------------------------------------- all on/off */
 async function powerAll(on, btn) {
   await withBusy(btn, async () => {
-    const res = await Promise.allSettled(controllers.map(c => api.controllers.power(c.id, on)));
-    const bad = res.map((r, i) => r.status === "rejected" ? controllers[i].name : null).filter(Boolean);
+    const devs = [...devCards.values()];
+    const [res, dres] = await Promise.all([
+      Promise.allSettled(controllers.map(c => api.controllers.power(c.id, on))),
+      Promise.all(devs.map(c => c.power(on))),
+    ]);
+    const bad = res.map((r, i) => r.status === "rejected" ? controllers[i].name : null).filter(Boolean)
+      .concat(dres.map((ok, i) => ok === false ? devs[i].device.name : null).filter(Boolean));
     res.forEach((r, i) => { if (r.status === "fulfilled" && r.value?.id) { statuses[r.value.id] = r.value; cards.get(r.value.id)?.setStatus(r.value); } });
     house.refresh();
+    const what = !devs.length ? "All controllers" : !controllers.length ? "All devices" : "Everything";
     if (bad.length) toast(`Couldn't turn ${on ? "on" : "off"}: ${bad.join(", ")}`, { kind: "error" });
-    else toast(on ? "All controllers on" : "All controllers off", { kind: "success" });
+    else toast(`${what} ${on ? "on" : "off"}`, { kind: "success" });
   });
 }
 allOn.onclick = () => powerAll(true, allOn);
@@ -356,6 +425,13 @@ addBtn.onclick = () => openControllerDialog({ onSaved: () => loadAll() });
 /* ---------------------------------------------------- live updates */
 subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); house.refresh(); });
 subscribe("controllers", d => { controllers = (Array.isArray(d) ? d : d?.controllers || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); if (loaded) renderCards(); });
+subscribe("device", s => { if (!s?.id) return; devStatus[s.id] = s; devCards.get(s.id)?.setStatus(s); });
+subscribe("devices", async d => {
+  const l = Array.isArray(d) ? d : d?.devices; if (!l) return;
+  devices = sortDevices(l);
+  if (devices.some(x => !devStatus[x.id])) Object.assign(devStatus, await api.devices.status().catch(() => ({})));
+  if (loaded) { renderDevices(); renderCards(); }
+});
 subscribe("schedules", () => loadSide());
 subscribe("log", () => loadSide());
 let hellos = 0;   // the first hello is this page's own connect; later ones are reconnects: catch up

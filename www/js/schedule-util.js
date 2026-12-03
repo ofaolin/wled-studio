@@ -32,9 +32,31 @@ export function actionText(a, presetName) {
   if (a.type === "brightness") return `Brightness ${fmt.pct(a.bri ?? 128)}`;
   if (a.type === "preset") { const n = presetName?.(a.ps); return n ? `Play “${n}”` : `Play preset ${a.ps}`; }
   if (a.type === "state") return "Set a state";
+  if (a.type === "light") {
+    const what = a.effect ? `Scene “${a.effect}”` : a.kelvin ? `White ${a.kelvin} K` : a.rgb ? `Color ${colorName(a.rgb)}` : "Lights on";
+    return a.bri != null ? `${what} at ${fmt.pct(a.bri)}` : what;
+  }
   return a.type;
 }
 export function actionIcon(a) {
-  return !a ? "dot" : a.type === "power" ? "power" : a.type === "brightness" ? "sun" : a.type === "preset" ? "play" : "sparkle";
+  return !a ? "dot" : a.type === "power" ? "power" : a.type === "brightness" ? "sun" : a.type === "preset" ? "play" : a.type === "light" ? "bulb" : "sparkle";
+}
+const NAMED = [["red", [255, 0, 0]], ["orange", [255, 110, 0]], ["yellow", [255, 200, 0]], ["green", [0, 255, 40]], ["cyan", [0, 220, 255]], ["blue", [0, 60, 255]],
+  ["purple", [150, 0, 255]], ["pink", [255, 40, 160]], ["white", [255, 255, 255]], ["warm white", [255, 170, 90]]];
+/** a friendly name for an RGB color: the nearest named one if it's close, else #rrggbb */
+export function colorName(rgb) {
+  let best = null, bd = Infinity;
+  for (const [n, c] of NAMED) { const d = Math.hypot(c[0] - rgb[0], c[1] - rgb[1], c[2] - rgb[2]); if (d < bd) { bd = d; best = n; } }
+  return bd < 40 ? best : "#" + rgb.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+}
+/** the targets of a schedule as text: "Roofline", "Roofline + Porch strip", "3 controllers + 2 devices" */
+export function targetsText(s, ctlName, devName) {
+  const c = s.controllers || [], d = s.devices || [];
+  const names = [...c.map(ctlName), ...d.map(devName)];
+  if (names.length <= 2) return names.join(" + ") || "Nothing";
+  const parts = [];
+  if (c.length) parts.push(c.length === 1 ? ctlName(c[0]) : `${c.length} controllers`);
+  if (d.length) parts.push(d.length === 1 ? devName(d[0]) : `${d.length} devices`);
+  return parts.join(" + ");
 }
 export function triggerIcon(t) { return t?.type === "sun" ? (t.event === "sunrise" ? "sunrise" : "sunset") : "clock"; }

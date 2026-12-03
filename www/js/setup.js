@@ -1,5 +1,5 @@
 // First-run setup wizard (setup.html): Welcome → Controllers → Smart outlets →
-// Location → Holidays → Teams → Done. Everything is saved on the server as you
+// Other lights & devices (Home Assistant, optional) → Location → Holidays → Teams → Done. Everything is saved on the server as you
 // go (controllers, Home Assistant, location and settings.colorSets right away;
 // the current step in settings.setupStep), so a reload carries on where it was.
 // The last step sets settings.onboarded. ?step=<id> opens a step directly.
@@ -7,6 +7,8 @@ import { api } from "./api.js";
 import { icon, esc, h, toast, withBusy, debounce, fmt, confirmDialog } from "./ui.js";
 import { subscribe } from "./sse.js";
 import { openControllerDialog } from "./controller-dialog.js";
+import { openDeviceDialog, loadHaEntities, haCallout, entityLine } from "./device-dialog.js";
+import { findGroups, deviceIcon, capIcons } from "./device-util.js";
 import { holidayPicker, teamPicker, saveColorSets } from "./colorset-picker.js";
 import { resolve, team, holidaysInOrder } from "./colorsets/index.js";
 import { sunTimes } from "./sun.js";
@@ -15,6 +17,7 @@ const STEPS = [
   { id: "welcome", label: "Welcome" },
   { id: "controllers", label: "Controllers" },
   { id: "outlets", label: "Smart outlets" },
+  { id: "devices", label: "Other devices" },
   { id: "location", label: "Location" },
   { id: "holidays", label: "Holidays" },
   { id: "teams", label: "Teams" },
@@ -23,6 +26,7 @@ const STEPS = [
 const idx = id => Math.max(0, STEPS.findIndex(s => s.id === id));
 
 let settings = null, controllers = [], statuses = {}, cs = { holidays: [], teams: [] }, cur = 0, entities = null, found = null;
+let devices = [], haList = null;
 
 /* ------------------------------------------------------------ frame */
 document.body.innerHTML = `
@@ -34,7 +38,7 @@ document.body.innerHTML = `
     <a class="btn btn-sm btn-ghost" href="index.html" data-exit>${icon("x")}<span>Exit setup</span></a>
   </div></header>
   <main class="setup-main" id="setup-main" tabindex="-1">
-    <ol class="setup-steps" aria-label="Setup steps">${STEPS.map((s, i) => `<li class="setup-step" data-i="${i}">
+    <ol class="setup-steps" aria-label="Setup steps" style="--steps:${STEPS.length}">${STEPS.map((s, i) => `<li class="setup-step" data-i="${i}">
       <button type="button" data-go="${i}"><span class="bar"></span><span class="lbl"><b>${i + 1}</b>${esc(s.label)}</span></button></li>`).join("")}</ol>
     <div class="setup-progress-sm" aria-hidden="true"><div class="row"><span data-sm-label></span><span data-sm-n></span></div><div class="pips">${STEPS.map(() => "<i></i>").join("")}</div></div>
     <section class="card setup-card" aria-live="off">
@@ -114,7 +118,7 @@ const RENDER = {
         ${title("Welcome", "Let's set up your lights", "A few quick steps and the studio is ready: your controllers, the smart plugs that power them, where you live for sunset schedules, and the colors you want at hand for holidays and game days.")}
         <ul class="setup-list">
           <li><span class="ic">${icon("controller")}</span><div><b>Controllers</b><span>Find your WLED controllers or add them by address.</span></div></li>
-          <li><span class="ic">${icon("plug")}</span><div><b>Smart outlets</b><span>Optional: Home Assistant switches the power for you.</span></div></li>
+          <li><span class="ic">${icon("plug")}</span><div><b>Smart outlets &amp; other lights</b><span>Optional: Home Assistant switches the power, and its Govee or Hue lights, plugs and fans join the dashboard.</span></div></li>
           <li><span class="ic">${icon("sunset")}</span><div><b>Location</b><span>So schedules can follow sunrise and sunset.</span></div></li>
           <li><span class="ic">${icon("palette")}</span><div><b>Holidays &amp; teams</b><span>Pick the color sets you want in the studio.</span></div></li>
         </ul>
@@ -199,6 +203,41 @@ const RENDER = {
     foot({ skip: ha?.tokenSet ? null : "Skip", next: "Continue" });
   },
 
+  devices() {
+    onNext = null;
+    body.innerHTML = `${title(eyebrow(), "Other lights & devices", "Govee or Hue lights, smart strips, plugs, fans: anything Home Assistant switches can sit on the dashboard next to your WLED lights and run on the same schedules. Optional.")}
+      <div class="setup-two">
+        <section class="setup-sec" aria-labelledby="sv-ha">
+          <div class="row" style="min-height:32px"><h2 id="sv-ha" class="grow" style="font-size:var(--fs-lg)">In Home Assistant</h2>
+            <button class="btn btn-sm btn-ghost" type="button" data-browse hidden>${icon("search")}<span>Browse all</span></button></div>
+          <div data-ha-list aria-live="polite"><div class="list"><div class="list-item"><div class="sk-circle" style="width:28px;height:28px"></div><div class="list-item-main"><div class="sk-line" style="width:40%"></div><div class="sk-line" style="width:25%;margin-top:6px"></div></div></div></div></div>
+        </section>
+        <section class="setup-sec" aria-labelledby="sv-mine">
+          <div class="row" style="min-height:32px"><h2 id="sv-mine" style="font-size:var(--fs-lg)">On your dashboard <span class="badge" data-dev-n></span></h2></div>
+          <div data-dev-mine></div>
+        </section>
+      </div>`;
+    const reload = () => loadDevicesStep().then(() => { if (STEPS[cur].id === "devices") { renderDevMine(); renderHaList(); } });
+    const add = pre => openDeviceDialog({ entities: pre?.entities, name: pre?.name, haHref: "setup.html?step=outlets", onSaved: reload });
+    body.querySelector("[data-browse]").onclick = () => add();
+    body.querySelector("[data-ha-list]").addEventListener("click", e => {
+      if (e.target.closest("[data-ha-link]")) { e.preventDefault(); go(idx("outlets")); return; }
+      const b = e.target.closest("[data-add-ents]"); if (!b) return;
+      add({ entities: b.dataset.addEnts.split(","), name: b.dataset.name });
+    });
+    body.querySelector("[data-dev-mine]").addEventListener("click", async e => {
+      const row = e.target.closest("[data-id]"); if (!row) return;
+      const d = devices.find(x => x.id === row.dataset.id); if (!d) return;
+      if (e.target.closest("[data-edit]")) openDeviceDialog({ device: d, onSaved: reload });
+      if (e.target.closest("[data-del]")) {
+        if (!(await confirmDialog({ title: `Remove ${d.name}?`, message: "It leaves the dashboard. Nothing changes in Home Assistant.", confirmLabel: "Remove", danger: true }))) return;
+        try { await api.devices.remove(d.id); reload(); } catch (err) { toast(err.message, { kind: "error" }); }
+      }
+    });
+    renderDevMine(); reload();
+    foot({ skip: "Skip", next: "Continue" });
+  },
+
   location() {
     const loc = settings.location;
     body.innerHTML = `${title(eyebrow(), "Where are your lights?", "Schedules can turn the lights on at sunset and off at sunrise. For that the studio needs your rough location. It stays on your server.")}
@@ -281,6 +320,7 @@ const RENDER = {
       <div class="setup-summary" data-summary>
         ${tile("Controllers", controllers.length, controllers.length ? esc(controllers.map(c => c.name).join(", ")) : "None yet: add one from the dashboard", controllers.length)}
         ${tile("Outlets", outlets, settings.ha?.tokenSet ? (outlets ? "Switched by Home Assistant" : "Home Assistant connected") : "Skipped", outlets)}
+        ${tile("Devices", devices.length, devices.length ? esc(devices.slice(0, 3).map(d => d.name).join(", ")) + (devices.length > 3 ? ` +${devices.length - 3}` : "") : settings.ha?.tokenSet ? "None" : "Skipped", devices.length)}
         ${tile("Location", settings.location ? "Set" : "—", settings.location ? `${settings.location.lat}, ${settings.location.lon}` : "Sunset schedules won't run", !!settings.location)}
         ${tile("Holidays", hs.length, hs.length ? esc(hs.slice(0, 3).map(x => x.name).join(", ")) + (hs.length > 3 ? ` +${hs.length - 3}` : "") : "None", hs.length)}
         ${tile("Teams", ts.length, ts.length ? esc(ts.slice(0, 3).map(t => t.full).join(", ")) + (ts.length > 3 ? ` +${ts.length - 3}` : "") : "None", ts.length)}
@@ -394,6 +434,43 @@ function renderOutlets() {
   }));
 }
 
+/* ------------------------------------------------------------ devices step */
+async function loadDevicesStep() {
+  const [r, d] = await Promise.all([loadHaEntities(), api.devices.list().catch(() => ({ devices }))]);
+  haList = r; devices = d.devices.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+}
+function renderDevMine() {
+  const box = body.querySelector("[data-dev-mine]"); if (!box) return;
+  body.querySelector("[data-dev-n]").textContent = devices.length;
+  box.innerHTML = devices.length ? `<div class="list">${devices.map(d => `<div class="setup-ctl" data-id="${esc(d.id)}">
+      <span class="swatch" style="background:${esc(d.color)}"></span>
+      <div class="setup-ctl-main"><b>${esc(d.name)}</b><span>${icon(deviceIcon(d))}<span class="mono">${esc(d.entities.length === 1 ? d.entities[0] : d.entities.length + " parts")}</span></span></div>
+      <button class="icon-btn icon-btn-sm ghost" type="button" data-edit aria-label="Edit ${esc(d.name)}">${icon("edit")}</button>
+      <button class="icon-btn icon-btn-sm ghost btn-danger" type="button" data-del aria-label="Remove ${esc(d.name)}">${icon("trash")}</button></div>`).join("")}</div>`
+    : `<div class="empty compact"><div class="empty-art">${icon("bulb", { size: 48 })}</div><div class="empty-text">Nothing added yet. Pick lights, plugs or fans from Home Assistant, or skip this step.</div></div>`;
+  if (STEPS[cur].id === "devices") foot({ skip: devices.length ? null : "Skip", next: "Continue" });
+}
+function renderHaList() {
+  const box = body.querySelector("[data-ha-list]"); if (!box || !haList) return;
+  body.querySelector("[data-browse]").hidden = haList.state !== "ok";
+  if (haList.state !== "ok") { box.innerHTML = haCallout(haList, "setup.html?step=outlets"); box.querySelector("[data-ha-retry]")?.addEventListener("click", e => withBusy(e.currentTarget, loadDevicesStep().then(renderHaList))); return; }
+  // suggestions: groups of parts first (one device each), then single entities; leave out what's
+  // already on the dashboard and the outlets that power controllers
+  const outlets = new Set(controllers.map(c => c.outlet?.entity_id).filter(Boolean));
+  const free = haList.entities.filter(e => !e.usedBy.length && !outlets.has(e.entity_id));
+  const groups = findGroups(free), grouped = new Set(groups.flatMap(g => g.entities.map(e => e.entity_id)));
+  const rows = [
+    ...groups.map(g => `<div class="list-item setup-ent"><span class="ent-ic" aria-hidden="true">${icon("layers")}</span>
+        <span class="ent-main"><span class="ent-name">${esc(g.name)}</span><span class="ent-id">${g.entities.length} parts, added as one device</span></span>
+        <span class="ent-end">${capIcons(g.entities[0])}</span>
+        <button class="btn btn-sm" type="button" data-add-ents="${esc(g.entities.map(e => e.entity_id).join(","))}" data-name="${esc(g.name)}" aria-label="Add ${esc(g.name)} (${g.entities.length} parts)">${icon("plus")}<span>Add</span></button></div>`),
+    ...free.filter(e => !grouped.has(e.entity_id)).map(e => `<div class="list-item setup-ent">${entityLine(e)}
+        <button class="btn btn-sm" type="button" data-add-ents="${esc(e.entity_id)}" data-name="${esc(e.name || "")}" aria-label="Add ${esc(e.name || e.entity_id)}">${icon("plus")}<span>Add</span></button></div>`),
+  ];
+  box.innerHTML = rows.length ? `<div class="list setup-ent-list">${rows.join("")}</div>`
+    : `<div class="list"><div class="list-item dim small">${icon("info")}<span>${haList.entities.length ? "Everything Home Assistant has is already added." : "Home Assistant has no lights, switches, toggles or fans."}</span></div></div>`;
+}
+
 /* ------------------------------------------------------------ art */
 function heroArt() {
   // a pixel house with lights along the roof and a little tree, drawn on an 8 px grid
@@ -417,7 +494,7 @@ function heroArt() {
 /* ------------------------------------------------------------ start */
 (async function start() {
   try {
-    [settings] = await Promise.all([api.settings.get(), loadControllers()]);
+    [settings] = await Promise.all([api.settings.get(), loadControllers(), api.devices.list().then(d => { devices = d.devices; }).catch(() => {})]);
   } catch (e) {
     body.innerHTML = `<div class="empty"><div class="empty-art">${icon("wifi-off", { size: 64 })}</div><div class="empty-title">Can't reach the studio server</div>
       <p class="empty-text">${esc(e.message)}</p><div class="empty-actions"><button class="btn" type="button" onclick="location.reload()">${icon("refresh")}<span>Try again</span></button></div></div>`;

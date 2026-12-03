@@ -4,7 +4,8 @@ import { mountShell, setPageActions } from "./shell.js";
 import { api } from "./api.js";
 import { subscribe } from "./sse.js";
 import { icon, esc, h, toast, fmt, withBusy, confirmDialog, openDialog, DAYS, DAYS_LONG, sliderFill } from "./ui.js";
-import { daysText, triggerText, actionText, actionIcon, triggerIcon, seasonText } from "./schedule-util.js";
+import { daysText, triggerText, actionText, actionIcon, triggerIcon, seasonText, targetsText } from "./schedule-util.js";
+import { kindOf, deviceIcon, view, QUICK_COLORS, rgbToHex, hexToRgb, kelvinGradient, WARM_WHITE_K } from "./device-util.js";
 import { presetList, cachedPresets } from "./presets.js";
 
 const main = mountShell({ page: "schedules", title: "Schedules", subtitle: "Run on the server, so they work with every browser closed." });
@@ -27,15 +28,17 @@ main.insertAdjacentHTML("beforeend", `
     </aside>
   </div>`);
 const $ = s => main.querySelector(s);
-let schedules = [], controllers = [], settings = null, upcoming = [], sun = null, loaded = false;
+let schedules = [], controllers = [], devices = [], devStatus = {}, settings = null, upcoming = [], sun = null, loaded = false;
 
 async function load() {
   try {
-    const [s, c, st] = await Promise.all([api.schedules.list(), api.controllers.list(), api.settings.get().catch(() => null)]);
+    const [s, c, st, dv, ds] = await Promise.all([api.schedules.list(), api.controllers.list(), api.settings.get().catch(() => null),
+      api.devices.list().catch(() => ({ devices: [] })), api.devices.status().catch(() => ({}))]);
     schedules = s.schedules; controllers = c.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); settings = st;
+    devices = dv.devices.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); devStatus = ds || {};
     loaded = true; renderList(); renderWarn();
     // names for preset actions (cached per controller; one controller at a time)
-    const need = [...new Set(schedules.filter(x => x.action?.type === "preset").flatMap(x => x.controllers))];
+    const need = [...new Set(schedules.filter(x => x.action?.type === "preset").flatMap(x => x.controllers || []))];
     Promise.allSettled(need.map(id => presetList(id, { maxAgeMs: 300000 }))).then(() => { renderList(); renderWeek(); });
   } catch (e) {
     $("#list").setAttribute("aria-busy", "false");
@@ -50,8 +53,9 @@ async function loadSide() {
   try {
     const { entries } = await api.log(30);
     const runs = entries.filter(e => e.kind === "schedule" || e.scheduleId);
-    $("#log").innerHTML = runs.length ? `<ul class="log-list">${runs.slice(0, 15).map(e => `<li><span class="status-dot" data-state="${e.ok ? "online" : "error"}"></span>
-      <span class="grow"><span class="act-msg">${esc(e.msg)}</span><span class="act-at" style="display:block">${esc(fmt.dateTime(e.at))}</span></span></li>`).join("")}</ul>` : `<p class="small dim">Nothing has run yet.</p>`;
+    const who = e => e.deviceId ? devices.find(d => d.id === e.deviceId) : e.controllerId ? controllers.find(c => c.id === e.controllerId) : null;
+    $("#log").innerHTML = runs.length ? `<ul class="log-list">${runs.slice(0, 15).map(e => { const t = who(e); return `<li><span class="status-dot" data-state="${e.ok ? "online" : "error"}"></span>
+      <span class="grow"><span class="act-msg">${esc(e.msg)}</span><span class="act-at" style="display:block">${t && !e.msg.includes(t.name) ? `<span class="mini-dot${e.deviceId ? " is-dev" : ""}" style="background:${esc(t.color)}"></span> ${esc(t.name)} · ` : ""}${esc(fmt.dateTime(e.at))}</span></span></li>`; }).join("")}</ul>` : `<p class="small dim">Nothing has run yet.</p>`;
   } catch (e) { $("#log").innerHTML = `<p class="small bad">${esc(e.message)}</p>`; }
 }
 function renderWarn() {
@@ -69,8 +73,11 @@ const minutesOf = s => {
 const GROUPS = [["Morning", 300, 720], ["Afternoon", 720, 1020], ["Evening", 1020, 1320], ["Night", 1320, 1740]];
 const groupOf = m => { const x = m < 300 ? m + 1440 : m; return GROUPS.find(([, a, b]) => x >= a && x < b)?.[0] || "Night"; };
 const ctlName = id => controllers.find(c => c.id === id)?.name || "Removed controller";
+const devName = id => devices.find(d => d.id === id)?.name || "Removed device";
 const ctlDots = ids => ids.map(id => { const c = controllers.find(x => x.id === id); return `<span class="mini-dot" style="background:${esc(c?.color || "#5d6574")}"></span>`; }).join("");
-const presetNameFor = s => ps => s.controllers.map(id => cachedPresets(id)?.list?.find(p => p.id === ps)?.name).find(Boolean);
+const devDots = ids => (ids || []).map(id => { const d = devices.find(x => x.id === id); return `<span class="mini-dot is-dev" style="background:${esc(d?.color || "#5d6574")}"></span>`; }).join("");
+const presetNameFor = s => ps => (s.controllers || []).map(id => cachedPresets(id)?.list?.find(p => p.id === ps)?.name).find(Boolean);
+const allTargets = s => [...(s.controllers || []).map(ctlName), ...(s.devices || []).map(devName)].join(", ");
 
 function renderList() {
   const box = $("#list"); box.setAttribute("aria-busy", "false");
@@ -98,7 +105,7 @@ function itemHtml(s) {
       <div class="sched-meta">
         <span><b class="text-2" style="font-weight:600">${esc(triggerText(s.trigger))}</b> · ${esc(daysText(s.trigger?.days))}</span>
         <span>${icon(actionIcon(s.action))} ${esc(actionText(s.action, presetNameFor(s)))}</span>
-        <span title="${esc(s.controllers.map(ctlName).join(", "))}">${ctlDots(s.controllers)} ${esc(s.controllers.length === 1 ? ctlName(s.controllers[0]) : s.controllers.length + " controllers")}</span>
+        <span title="${esc(allTargets(s))}">${ctlDots(s.controllers || [])}${devDots(s.devices)} ${esc(targetsText(s, ctlName, devName))}</span>
       </div>
       <div class="sched-meta">
         ${s.enabled && next ? `<span>Next ${esc(fmt.dateTime(next.at))}</span>` : !s.enabled ? `<span>Paused</span>` : ""}
@@ -151,12 +158,16 @@ function renderWeek() {
 
 /* ---------------------------------------------------- editor */
 function blank() {
-  return { name: "", enabled: true, controllers: controllers.slice(0, 1).map(c => c.id), trigger: { type: "sun", event: "sunset", offsetMin: 0, days: [0, 1, 2, 3, 4, 5, 6] }, season: null, action: { type: "power", on: true } };
+  return { name: "", enabled: true, controllers: controllers.slice(0, 1).map(c => c.id), devices: controllers.length ? [] : devices.slice(0, 1).map(d => d.id), trigger: { type: "sun", event: "sunset", offsetMin: 0, days: [0, 1, 2, 3, 4, 5, 6] }, season: null, action: { type: "power", on: true } };
 }
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 function openEditor(orig) {
   const s = structuredClone(orig || blank());
   if (!s.trigger.days) s.trigger.days = [0, 1, 2, 3, 4, 5, 6];
+  s.controllers ||= []; s.devices ||= [];
+  // the light action keeps what was set for each kind of change, so switching back and forth doesn't lose it
+  const la = s.action.type === "light" ? s.action : {};
+  const light = { mode: la.effect ? "effect" : la.kelvin ? "white" : "color", rgb: la.rgb || [255, 110, 0], kelvin: la.kelvin || WARM_WHITE_K, effect: la.effect || "", bri: la.bri ?? null };
   const d = h("dialog", { class: "dialog sheet", "aria-labelledby": "se-t" });
   const mSel = (name, val) => `<select class="select" data-${name}-m aria-label="Month">${MONTHS.map((m, i) => `<option value="${i + 1}"${+val === i + 1 ? " selected" : ""}>${m}</option>`).join("")}</select>`;
   const [fm, fd] = (s.season?.from || "11-15").split("-"), [tm, td] = (s.season?.to || "01-10").split("-");
@@ -164,8 +175,11 @@ function openEditor(orig) {
     <div class="dialog-head"><h2 id="se-t">${orig ? "Edit schedule" : "New schedule"}</h2><button class="icon-btn ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
     <div class="dialog-body stack gap-5">
       <div class="field"><label class="field-label" for="se-name">Name</label><input id="se-name" class="input" maxlength="60" placeholder="Evening lights" value="${esc(s.name)}"></div>
-      <div class="field"><span class="field-label" id="se-ctl-l">Controllers</span>
-        <div class="ctl-pick" role="group" aria-labelledby="se-ctl-l">${controllers.map(c => `<button type="button" class="chip" data-ctl="${esc(c.id)}" aria-pressed="${s.controllers.includes(c.id)}"><span class="swatch" style="background:${esc(c.color)}"></span><span>${esc(c.name)}</span></button>`).join("") || `<span class="small dim">Add a controller first.</span>`}</div></div>
+      <div class="field"><span class="field-label" id="se-ctl-l">Lights</span>
+        ${devices.length ? `<span class="pick-group-l" id="se-ctl-wl">WLED controllers</span>` : ""}
+        <div class="ctl-pick" role="group" aria-labelledby="se-ctl-l${devices.length ? " se-ctl-wl" : ""}">${controllers.map(c => `<button type="button" class="chip" data-ctl="${esc(c.id)}" aria-pressed="${s.controllers.includes(c.id)}"><span class="swatch" style="background:${esc(c.color)}"></span><span>${esc(c.name)}</span></button>`).join("") || `<span class="small dim">${devices.length ? "None yet." : "Add a controller first."}</span>`}</div>
+        ${devices.length ? `<span class="pick-group-l" id="se-dev-l">Home Assistant devices</span>
+        <div class="ctl-pick dev-pick" role="group" aria-labelledby="se-ctl-l se-dev-l">${devices.map(dv => `<button type="button" class="chip" data-dev="${esc(dv.id)}" aria-pressed="${s.devices.includes(dv.id)}"><span class="swatch" style="background:${esc(dv.color)}"></span>${icon(deviceIcon(dv))}<span>${esc(dv.name)}</span></button>`).join("")}</div>` : ""}</div>
       <div class="field"><span class="field-label" id="se-when-l">When</span>
         <div class="segmented" role="group" aria-labelledby="se-when-l" data-trig>
           <button type="button" data-v="time">${icon("clock")}Time</button><button type="button" data-v="sunrise">${icon("sunrise")}Sunrise</button><button type="button" data-v="sunset">${icon("sunset")}Sunset</button></div>
@@ -187,10 +201,22 @@ function openEditor(orig) {
           <div class="field"><span class="field-label">To</span><div class="row">${mSel("to", tm)}<input type="number" class="input" style="width:76px;flex:none" min="1" max="31" data-to-d value="${+td}" aria-label="Day"></div></div>
         </div></div>
       <div class="field"><span class="field-label" id="se-act-l">Do</span>
-        <div class="segmented" role="group" aria-labelledby="se-act-l" data-act>
-          <button type="button" data-v="on">${icon("power")}Turn on</button><button type="button" data-v="off">${icon("moon")}Turn off</button><button type="button" data-v="preset">${icon("play")}Preset</button><button type="button" data-v="brightness">${icon("sun")}Brightness</button></div>
+        <div class="segmented act-seg" role="group" aria-labelledby="se-act-l" data-act>
+          <button type="button" data-v="on">${icon("power")}Turn on</button><button type="button" data-v="off">${icon("moon")}Turn off</button><button type="button" data-v="preset">${icon("play")}Preset</button><button type="button" data-v="brightness">${icon("sun")}Brightness</button>${devices.some(dv => kindOf(dv.entities) === "light") ? `<button type="button" data-v="light">${icon("bulb")}Color / scene</button>` : ""}</div>
         <div data-preset-f style="margin-top:8px"></div>
         <div data-bri-f class="row" style="margin-top:8px"><input type="range" class="slider" min="1" max="255" data-bri value="${s.action.bri ?? 128}" aria-label="Brightness"><output class="tnum small dim" style="width:40px;text-align:right"></output></div>
+        <div data-light-f class="light-act" hidden>
+          <div class="segmented" role="group" aria-label="Light color, white or scene" data-lmode>
+            <button type="button" data-m="color">${icon("palette")}Color</button><button type="button" data-m="white">${icon("thermo")}White</button><button type="button" data-m="effect">${icon("sparkle")}Scene</button></div>
+          <div data-lm="color" class="light-colors">
+            <div class="dev-colors" role="group" aria-label="Color">${QUICK_COLORS.map(([n, rgb]) => `<button type="button" class="dev-swatch" data-rgb="${rgb.join(",")}" style="--c:${rgbToHex(rgb)}" aria-label="${n}" title="${n}"></button>`).join("")}
+              <label class="dev-swatch dev-swatch-pick" title="Pick any color">${icon("palette")}<input type="color" class="sr-only" data-lpick aria-label="Pick any color"></label></div>
+          </div>
+          <div data-lm="white" class="row"><span class="dim" aria-hidden="true">${icon("thermo")}</span><input type="range" class="slider slider-kelvin" step="50" data-lk aria-label="White temperature"><output class="tnum small dim" style="width:56px;text-align:right"></output></div>
+          <div data-lm="effect"><select class="select" data-lfx aria-label="Scene or effect"></select></div>
+          <div class="form-row light-bri" style="min-height:0"><label class="check"><input type="checkbox" data-lbri-on> Dim to</label>
+            <input type="range" class="slider" min="1" max="255" data-lbri value="${light.bri ?? 200}" aria-label="Dim level"><output class="tnum small dim" style="width:40px;text-align:right"></output></div>
+        </div>
         <div class="field-hint" data-act-hint></div>
       </div>
       <div class="preview-line" data-preview aria-live="polite"></div>
@@ -209,25 +235,100 @@ function openEditor(orig) {
   const trigKind = () => s.trigger.type === "time" ? "time" : s.trigger.event;
   const actKind = () => s.action.type === "power" ? (s.action.on ? "on" : "off") : s.action.type;
   function sync() {
+    q("[data-err]").hidden = true;      // an old complaint no longer applies once something changed
     qa("[data-trig] button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === trigKind()));
     q("[data-time-f]").hidden = s.trigger.type !== "time"; q("[data-sun-f]").hidden = s.trigger.type !== "sun";
     q("[data-sun-name]").textContent = s.trigger.type === "sun" ? s.trigger.event : "";
     q("[data-sun-warn]").innerHTML = s.trigger.type === "sun" && !settings?.location ? `<div class="callout callout-warn" style="margin-top:8px">${icon("warning")}<div>Sunrise and sunset need your location. <a href="settings.html#location">Set it in Settings</a>.</div></div>` : "";
     qa("[data-day]").forEach(b => b.setAttribute("aria-pressed", s.trigger.days.includes(+b.dataset.day)));
     qa("[data-ctl]").forEach(b => b.setAttribute("aria-pressed", s.controllers.includes(b.dataset.ctl)));
+    qa("[data-dev]").forEach(b => b.setAttribute("aria-pressed", s.devices.includes(b.dataset.dev)));
+    const t = targets();
+    // options that can't do anything for the chosen lights are dimmed, with the reason as a tooltip
+    const why = { preset: !t.ctl.length && t.dev.length ? "WLED controllers only" : "", brightness: !t.ctl.length && t.dev.length && !t.lights.length ? "Needs a controller or a dimmable light" : "",
+      light: !t.lights.length ? "Home Assistant lights only" : "" };
+    qa("[data-act] button").forEach(b => { const w = why[b.dataset.v]; b.classList.toggle("is-na", !!w); if (w) b.dataset.tip = w; else delete b.dataset.tip; b.title = ""; });
     q("[data-season-f]").hidden = !q("[data-season-on]").checked;
     qa("[data-act] button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === actKind()));
     q("[data-preset-f]").hidden = s.action.type !== "preset"; q("[data-bri-f]").hidden = s.action.type !== "brightness";
+    q("[data-light-f]").hidden = s.action.type !== "light";
+    if (s.action.type === "light") syncLight(t);
     const bri = q("[data-bri]"); sliderFill(bri); bri.nextElementSibling.textContent = fmt.pct(+bri.value);
-    q("[data-act-hint]").textContent = s.action.type === "power" ? (s.action.on ? "Switches the outlet on (if it has one), waits for WLED to boot, then turns the lights on." : "Fades the lights off, then switches the outlet off.") : "Turns the controller on first if it's off.";
-    const ctlTxt = s.controllers.length ? s.controllers.map(ctlName).join(", ") : "no controllers";
+    q("[data-act-hint]").innerHTML = hint(t);
+    const ctlTxt = s.controllers.length || s.devices.length ? [...s.controllers.map(ctlName), ...s.devices.map(devName)].join(", ") : "nothing chosen";
     q("[data-preview]").innerHTML = `${icon(triggerIcon(s.trigger))}<span><b>${esc(daysText(s.trigger.days))}</b>, ${esc(triggerText(s.trigger).replace(/^At /, "at "))}: ${esc(actionText(s.action, presetNameFor(s)).toLowerCase())} · ${esc(ctlTxt)}${q("[data-season-on]").checked ? ` · ${esc(seasonText(readSeason()))}` : ""}</span>`;
+  }
+  // what the chosen targets are, and what each action does to them
+  function targets() {
+    const dev = s.devices.map(id => devices.find(x => x.id === id)).filter(Boolean);
+    const lights = dev.filter(x => kindOf(x.entities) === "light");
+    return { ctl: s.controllers, dev, lights, switches: dev.filter(x => kindOf(x.entities) !== "light") };
+  }
+  const names = l => l.map(x => x.name).join(", ");
+  function hint(t) {
+    const a = s.action, out = [];
+    if (a.type === "power") {
+      if (t.ctl.length) out.push(a.on ? "WLED: switches the outlet on (if it has one), waits for it to boot, then turns the lights on." : "WLED: fades the lights off, then switches the outlet off.");
+      if (t.dev.length) out.push(`Home Assistant: turns ${t.dev.length === 1 ? "it" : "them"} ${a.on ? "on" : "off"}.`);
+    } else if (a.type === "brightness") {
+      if (t.ctl.length || t.lights.length) out.push("Turns them on first if they're off.");
+      if (t.switches.length) out.push(`Skipped (on/off only): ${esc(names(t.switches))}.`);
+    } else if (a.type === "preset" || a.type === "state") {
+      if (t.ctl.length) out.push("Turns the controller on first if it's off.");
+      if (t.dev.length) out.push(`<span class="warn">WLED only: ${esc(names(t.dev))} ${t.dev.length === 1 ? "is" : "are"} skipped.</span>`);
+    } else if (a.type === "light") {
+      if (t.lights.length) out.push("Turns the lights on with this look. Options a light can't do are skipped for it.");
+      const skip = [...t.ctl.map(ctlName), ...t.switches.map(x => x.name)];
+      if (skip.length) out.push(`<span class="warn">Home Assistant lights only: ${esc(skip.join(", "))} ${skip.length === 1 ? "is" : "are"} skipped.</span>`);
+    }
+    return out.join(" ");
+  }
+  // the light action: what the chosen lights can do, from their status
+  function lightCaps(t) {
+    const vs = t.lights.map(x => view(devStatus[x.id]));
+    const effects = [...new Set(vs.flatMap(v => v.effect_list))];
+    const ks = vs.filter(v => v.supports.kelvin);
+    return { rgb: vs.some(v => v.supports.rgb), kelvin: ks.length > 0, effect: effects.length > 0, effects, known: vs.some(v => v.entities.length),
+      min: ks.length ? Math.min(...ks.map(v => v.min_kelvin)) : 2000, max: ks.length ? Math.max(...ks.map(v => v.max_kelvin)) : 6500 };
+  }
+  function syncLight(t) {
+    const c = lightCaps(t);
+    // before any status arrived, offer everything; otherwise only what the chosen lights can do
+    const ok = { color: !c.known || c.rgb, white: !c.known || c.kelvin, effect: c.effect || light.mode === "effect" && !!light.effect };
+    if (!ok[light.mode]) light.mode = ["color", "white", "effect"].find(m => ok[m]) || light.mode;
+    qa("[data-lmode] button").forEach(b => { b.hidden = !ok[b.dataset.m]; b.setAttribute("aria-pressed", String(b.dataset.m === light.mode)); });
+    q("[data-lmode]").hidden = !Object.values(ok).some(Boolean);
+    qa("[data-lm]").forEach(x => { x.hidden = x.dataset.lm !== light.mode || !ok[x.dataset.lm]; });
+    const hex = rgbToHex(light.rgb);
+    qa(".light-colors [data-rgb]").forEach(b => b.setAttribute("aria-pressed", String(rgbToHex(b.dataset.rgb.split(",").map(Number)) === hex)));
+    const pick = q("[data-lpick]"); pick.value = hex; pick.closest("label").style.setProperty("--c", hex);
+    const k = q("[data-lk]"); k.min = c.min; k.max = c.max; k.value = Math.min(c.max, Math.max(c.min, light.kelvin)); k.style.setProperty("--track", kelvinGradient(c.min, c.max));
+    k.nextElementSibling.textContent = `${k.value} K`; k.setAttribute("aria-valuetext", `${k.value} kelvin`);
+    const fx = q("[data-lfx]");
+    const sig = JSON.stringify([c.effects, light.effect]);
+    if (fx.dataset.sig !== sig) {
+      fx.dataset.sig = sig;
+      fx.innerHTML = (light.effect ? "" : `<option value="" selected disabled>Choose a scene…</option>`) + c.effects.map(n => `<option${n === light.effect ? " selected" : ""}>${esc(n)}</option>`).join("")
+        + (light.effect && !c.effects.includes(light.effect) ? `<option selected>${esc(light.effect)} (not offered now)</option>` : "");
+    }
+    const bon = q("[data-lbri-on]"), lb = q("[data-lbri]");
+    bon.checked = light.bri != null; lb.disabled = light.bri == null; sliderFill(lb);
+    lb.nextElementSibling.textContent = light.bri != null ? fmt.pct(+lb.value) : "";
+    s.action = lightAction();
+  }
+  function lightAction() {
+    const a = { type: "light" };
+    if (light.mode === "color") a.rgb = light.rgb;
+    else if (light.mode === "white") a.kelvin = light.kelvin;
+    else if (light.effect) a.effect = light.effect;
+    if (light.bri != null) a.bri = light.bri;
+    return a;
   }
   const readSeason = () => ({ from: `${String(q("[data-from-m]").value).padStart(2, "0")}-${String(+q("[data-from-d]").value || 1).padStart(2, "0")}`, to: `${String(q("[data-to-m]").value).padStart(2, "0")}-${String(+q("[data-to-d]").value || 1).padStart(2, "0")}` });
   async function renderPresets() {
     const box = q("[data-preset-f]");
     if (s.action.type !== "preset") return;
-    if (!s.controllers.length) { box.innerHTML = `<p class="small dim">Choose a controller first.</p>`; return; }
+    if (!s.controllers.length) { box.innerHTML = `<p class="small dim">Choose a WLED controller first.</p>`; return; }
     box.innerHTML = `<div class="sk-line" style="width:60%"></div>`;
     const lists = await Promise.all(s.controllers.map(id => presetList(id, { maxAgeMs: 30000 }).catch(() => cachedPresets(id)?.list || null)));
     // one preset number is used on every chosen controller: list each number with its names
@@ -261,11 +362,20 @@ function openEditor(orig) {
   d.querySelector(".day-chips").onclick = e => { const b = e.target.closest("[data-day]"); if (!b) return; const i = +b.dataset.day; s.trigger.days = s.trigger.days.includes(i) ? s.trigger.days.filter(x => x !== i) : [...s.trigger.days, i].sort(); sync(); };
   qa("[data-days]").forEach(b => b.onclick = () => { s.trigger.days = b.dataset.days.split("").map(Number); sync(); });
   d.querySelector(".ctl-pick").onclick = e => { const b = e.target.closest("[data-ctl]"); if (!b) return; const id = b.dataset.ctl; s.controllers = s.controllers.includes(id) ? s.controllers.filter(x => x !== id) : [...s.controllers, id]; sync(); renderPresets(); };
+  d.querySelector(".dev-pick")?.addEventListener("click", e => { const b = e.target.closest("[data-dev]"); if (!b) return; const id = b.dataset.dev; s.devices = s.devices.includes(id) ? s.devices.filter(x => x !== id) : [...s.devices, id]; sync(); renderPresets(); });
+  q("[data-lmode]").onclick = e => { const b = e.target.closest("[data-m]"); if (!b) return; light.mode = b.dataset.m; sync(); };
+  q(".light-colors").onclick = e => { const b = e.target.closest("[data-rgb]"); if (!b) return; light.rgb = b.dataset.rgb.split(",").map(Number); sync(); };
+  q("[data-lpick]").oninput = e => { light.rgb = hexToRgb(e.target.value); sync(); };
+  q("[data-lk]").oninput = e => { light.kelvin = Math.round(+e.target.value / 50) * 50; sync(); };
+  q("[data-lfx]").onchange = e => { light.effect = e.target.value.replace(/ \(not offered now\)$/, ""); sync(); };
+  q("[data-lbri-on]").onchange = e => { light.bri = e.target.checked ? +q("[data-lbri]").value : null; sync(); };
+  q("[data-lbri]").oninput = e => { light.bri = +e.target.value; sync(); };
   q("[data-season-on]").onchange = sync;
   qa("[data-season-f] select, [data-season-f] input").forEach(x => x.oninput = sync);
   q("[data-act]").onclick = e => {
     const b = e.target.closest("button"); if (!b) return; const v = b.dataset.v;
-    s.action = v === "on" || v === "off" ? { type: "power", on: v === "on" } : v === "brightness" ? { type: "brightness", bri: +q("[data-bri]").value } : { type: "preset", ps: s.action.ps || 0 };
+    s.action = v === "on" || v === "off" ? { type: "power", on: v === "on" } : v === "brightness" ? { type: "brightness", bri: +q("[data-bri]").value }
+      : v === "light" ? lightAction() : { type: "preset", ps: s.action.ps || 0 };
     sync(); renderPresets();
   };
   q("[data-bri]").oninput = e => { s.action.bri = +e.target.value; sync(); };
@@ -276,7 +386,12 @@ function openEditor(orig) {
     s.name = q("#se-name").value.trim();
     const fail = m => { err.textContent = m; err.hidden = false; };
     if (!s.name) { q("#se-name").focus(); return fail("Give the schedule a name."); }
-    if (!s.controllers.length) return fail("Choose at least one controller.");
+    if (!s.controllers.length && !s.devices.length) return fail(devices.length ? "Choose at least one controller or device." : "Choose at least one controller.");
+    const t = targets();
+    if ((s.action.type === "preset" || s.action.type === "state") && !t.ctl.length) return fail("Presets play on WLED controllers. Choose a controller, or pick another action.");
+    if (s.action.type === "light" && !t.lights.length) return fail("Color and scenes are for Home Assistant lights. Choose a light, or pick another action.");
+    if (s.action.type === "light" && light.mode === "effect" && !light.effect) return fail("Choose a scene.");
+    if (s.action.type === "brightness" && !t.ctl.length && !t.lights.length) return fail("Plugs and switches can't dim. Choose a controller or a light.");
     if (!s.trigger.days.length) return fail("Choose at least one day.");
     if (s.action.type === "preset" && !(s.action.ps > 0)) return fail("Choose a preset.");
     s.season = q("[data-season-on]").checked ? readSeason() : null;
@@ -299,6 +414,7 @@ newBtn.onclick = () => openEditor();
 
 subscribe("schedules", () => { if (!document.querySelector("dialog[open]")) load(); else loadSide(); });
 subscribe("controllers", () => load());
+subscribe("devices", () => { if (!document.querySelector("dialog[open]")) load(); });
 subscribe("log", () => loadSide());
 let hellos = 0; subscribe("hello", () => { if (hellos++) load(); });
 load().then(() => { if (location.hash === "#new") openEditor(); });

@@ -95,6 +95,15 @@ test("smart outlets: connect Home Assistant, pick the controller's outlet", asyn
   expect(JSON.stringify(st)).not.toContain(HA_TOKEN);
   await shots(page, "5-outlets");
   await next(page).click();
+  await stepIs(page, "devices");
+});
+
+test("other lights & devices: optional, skipped", async ({ page }) => {
+  await page.goto("/setup.html");
+  await stepIs(page, "devices");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Other lights & devices");
+  await expect(page.locator("[data-ha-list]")).toContainText("Porch Fan");
+  await page.locator("[data-skip]").click();
   await stepIs(page, "location");
 });
 

@@ -112,11 +112,11 @@ test("all off / all on", async ({ page, stack }) => {
   await waitDashboard(page);
   for (const c of Object.values(stack.ctl)) await expect(card(page, c.id).locator(".ctl-state b")).toHaveText(/^(On|Off)$/, { timeout: 20000 });
   await page.getByRole("button", { name: "All off" }).click();
-  await expect(page.locator(".toast", { hasText: "All controllers off" })).toBeVisible({ timeout: 40000 });
+  await expect(page.locator(".toast", { hasText: /All controllers off|Everything off/ })).toBeVisible({ timeout: 40000 });   // "Everything": with Home Assistant devices
   await expect(card(page, stack.ctl.roof.id).locator(".ctl-state b")).toHaveText("Powered off");
   await expect(card(page, stack.ctl.mtrx.id).locator(".ctl-state b")).toHaveText("Powered off");
   await expect(card(page, stack.ctl.prch.id).locator(".ctl-state b")).toHaveText("Off");
   await page.getByRole("button", { name: "All on" }).click();
-  await expect(page.locator(".toast", { hasText: "All controllers on" })).toBeVisible({ timeout: 60000 });
+  await expect(page.locator(".toast", { hasText: /All controllers on|Everything on/ })).toBeVisible({ timeout: 60000 });
   for (const c of Object.values(stack.ctl)) await expect(card(page, c.id).locator(".ctl-state b")).toHaveText("On", { timeout: 20000 });
 });
