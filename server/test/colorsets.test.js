@@ -26,7 +26,8 @@ test("holidays: ids, dates, sets", () => {
       }
     }
   }
-  for (const id of ["mlk-day", "presidents-day", "lunar-new-year", "mothers-day", "fathers-day", "memorial-day", "juneteenth", "pride", "labor-day",
+  for (const id of ["pride", "juneteenth"]) assert.ok(!ids.has(id), id + " is left to custom sets");
+  for (const id of ["mlk-day", "presidents-day", "lunar-new-year", "mothers-day", "fathers-day", "memorial-day", "labor-day",
     "rosh-hashanah", "diwali", "dia-de-los-muertos", "veterans-day", "hanukkah", "kwanzaa", "boxing-day", "canada-day", "cinco-de-mayo", "holi",
     "eid-al-fitr", "eid-al-adha", "oktoberfest", "bastille-day", "australia-day", "guy-fawkes", "mid-autumn", "nowruz", "vesak", "groundhog-day",
     "earth-day", "church-year", "advent", "lent", "pentecost", "christmas", "easter"]) assert.ok(ids.has(id), "missing " + id);

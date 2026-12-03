@@ -203,16 +203,6 @@
     } },
 
     // ---- June ----
-    { id: "pride", name: "Pride Month", date: "06-01", when: "June", region: "Seasons & causes", tags: ["US", "Worldwide", "Cause"], sets: {
-      "Rainbow flag": ["#ff0000", "#ff8000", "#ffe000", "#00c000", "#0040ff", "#8000c0"],
-      "Progress": ["#ff60a0", "#60c8ff", "#ffffff", "#ff0000", "#ff8000", "#ffe000", "#00c000", "#0040ff", "#8000c0"],
-      "Trans flag": ["#60c8ff", "#ff80b0", "#ffffff"],
-      "Bi flag": ["#ff0080", "#a000ff", "#0040ff"],
-    } },
-    { id: "juneteenth", name: "Juneteenth", date: "06-19", when: "Jun 19", region: "United States", tags: ["US"], sets: {
-      "Juneteenth flag": ["#ff0000", "#ffffff", "#0030ff"],
-      "Freedom colors": PAN_AFRICAN,
-    } },
     { id: "midsummer", name: "Midsummer", date: "06-20", when: "Jun 19–25", region: "Europe", tags: ["Swedish", "Nordic"], sets: {
       "Blue & yellow": ["#0060ff", "#ffd000"],
       "Wildflowers": ["#ffe000", "#ffffff", "#0060ff", "#ff60a0"],
