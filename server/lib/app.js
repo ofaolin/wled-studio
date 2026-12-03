@@ -9,7 +9,9 @@ import { HttpError, sendJson, sendError, readJson } from "./http-util.js";
 import { Controllers, isId, normalizeHost } from "./controllers.js";
 import { proxyHttp, ControllerLink } from "./proxy.js";
 import { proxyWebSocket, rejectUpgrade } from "./ws-proxy.js";
-import { HaClient, normalizeHaUrl, OUTLET_DOMAINS } from "./ha.js";
+import { HaClient, normalizeHaUrl, OUTLET_DOMAINS, entityList } from "./ha.js";
+import { HaLive } from "./ha-live.js";
+import { Devices, deviceKind } from "./devices.js";
 import { Scheduler, validateSchedule } from "./scheduler.js";
 import { EventLog } from "./eventlog.js";
 import { SseHub } from "./sse.js";
@@ -66,6 +68,9 @@ export function createApp(opts = {}) {
     pingMs: opts.pingMs ?? 25000,
     discover: opts.discover || mdnsDiscover,
     haTimeoutMs: opts.haTimeoutMs ?? 8000,
+    haLive: opts.haLive ?? true,           // the live HA connection (WebSocket + polling fallback)
+    haLivePollMs: opts.haLivePollMs ?? 15000,
+    haLiveOptions: opts.haLiveOptions || {},  // { pingMs, pongTimeoutMs, backoffMs, WebSocketImpl } (tests)
     autostart: opts.autostart ?? true,    // pollers + scheduler
   };
   const { log } = o;
@@ -81,6 +86,7 @@ export function createApp(opts = {}) {
     schedules: new JsonFile(file("schedules.json"), { schedules: [] }, { log }).load(),
     settings: new JsonFile(file("settings.json"), { location: null, ha: null }, { log }).load(),
     layouts: new JsonFile(file("layouts.json"), { layouts: [] }, { log }).load(),
+    devices: new JsonFile(file("devices.json"), { devices: [] }, { log }).load(),
   };
   for (const [k, s] of Object.entries(stores)) {
     const key = k === "settings" ? null : k;
@@ -93,34 +99,73 @@ export function createApp(opts = {}) {
 
   // ---------- Home Assistant ----------
   let haClient = null, haOk;
+  let devices = null, controllers = null;
+  const live = new HaLive({
+    config: () => stores.settings.get().ha, log, timeoutMs: o.haTimeoutMs, pollMs: o.haLivePollMs, ...o.haLiveOptions,
+    onChange: changed => {
+      devices?.onEntities(changed);
+      controllers?.applyLiveOutlets(changed, id => live.states.get(id)?.state ?? null);
+    },
+    onReachable: () => devices?.refresh(),
+  });
   const rebuildHa = () => {
     const h = stores.settings.get().ha;
     haClient = h && h.url && h.token ? new HaClient({ url: h.url, token: h.token, timeoutMs: o.haTimeoutMs }) : null;
     haOk = undefined;
+    live.reconfigure();
   };
   rebuildHa();
 
-  const controllers = new Controllers({
+  controllers = new Controllers({
     store: stores.controllers, ha: () => haClient, emit, log, linkOptions: o.linkOptions,
     activity: e => events.add(e),
     pollMs: o.pollMs, activePollMs: o.activePollMs, haPollMs: o.haPollMs, bootPollMs: o.bootPollMs,
   });
   const layouts = new Layouts({ store: stores.layouts, emit });
+  devices = new Devices({ store: stores.devices, live, ha: () => haClient, emit, log, activity: e => events.add(e) });
 
   // ---------- schedules ----------
+  // Runs a schedule's action on each target. Targets the action doesn't apply
+  // to (a preset on a Govee light, a color on a smart plug) are skipped.
   async function execute(s) {
-    const results = await Promise.all(s.controllers.map(async id => {
+    const a = s.action;
+    const ctlResults = (s.controllers || []).map(async id => {
       const c = controllers.get(id);
       if (!c) return { ok: false, msg: `${id}: controller removed` };
+      if (a.type === "light") return { ok: true, msg: `${c.name}: skipped` };
       try {
-        const a = s.action;
         if (a.type === "power") await controllers.setPower(id, a.on);
         else if (a.type === "preset") await controllers.sendState(id, { on: true, ps: a.ps });
         else if (a.type === "brightness") await controllers.sendState(id, { on: true, bri: a.bri });
         else if (a.type === "state") await controllers.sendState(id, a.state);
         return { ok: true, msg: `${c.name}: ok` };
       } catch (e) { return { ok: false, msg: `${c.name}: ${e.message}` }; }
-    }));
+    });
+    const devResults = (s.devices || []).map(async id => {
+      const d = devices.get(id);
+      if (!d) return { ok: false, msg: `${id}: device removed` };
+      const light = deviceKind(d) === "light";
+      let cmd = null;
+      if (a.type === "power") cmd = { on: a.on };
+      else if (a.type === "brightness" && light) cmd = a.bri > 0 ? { on: true, brightness: a.bri } : { on: false };
+      else if (a.type === "light" && light) {
+        cmd = { on: true };
+        if (a.rgb) cmd.rgb = a.rgb;
+        if (a.kelvin !== undefined) cmd.kelvin = a.kelvin;
+        if (a.effect !== undefined) cmd.effect = a.effect;
+        if (a.bri !== undefined) cmd.brightness = a.bri;
+      }
+      if (!cmd) return { ok: true, msg: `${d.name}: skipped` };
+      try {
+        await devices.command(id, cmd, { source: "schedule" });
+        return { ok: true, msg: `${d.name}: ok` };
+      } catch (e) {
+        events.add({ kind: "device", deviceId: id, scheduleId: s.id, ok: false, msg: `"${s.name}": ${e.message}` });
+        return { ok: false, msg: e.message.startsWith(d.name + ":") ? e.message : `${d.name}: ${e.message}` };
+      }
+    });
+    const results = await Promise.all([...ctlResults, ...devResults]);
+    if (!results.length) return { ok: false, detail: "nothing to do: its controllers and devices were removed" };
     return { ok: results.every(r => r.ok), detail: results.map(r => r.msg).join("; ") };
   }
   const scheduler = new Scheduler({
@@ -314,14 +359,58 @@ export function createApp(opts = {}) {
       return ok({ found: found.map(f => ({ ...f, added: known.has(f.host) })) });
     }
 
+    if (a === "devices") {
+      if (seg.length === 1) {
+        if (m === "GET") return ok({ devices: devices.list() });
+        if (m === "POST") { const d = await devices.create(await body()); events.add({ kind: "device", deviceId: d.id, msg: `Added ${d.name} (${d.entities.join(", ")})` }); return sendJson(res, 201, d); }
+        return notAllowed();
+      }
+      if (b === "reorder" && seg.length === 2) {
+        if (m !== "POST") return notAllowed();
+        const { ids } = (await body()) || {};
+        return ok({ devices: await devices.reorder(ids) });
+      }
+      if (b === "status" && seg.length === 2) {
+        if (m !== "GET") return notAllowed();
+        return ok(devices.allStatus());
+      }
+      if (!isId(b)) throw new HttpError(404, "no such device");
+      if (seg.length === 2) {
+        if (m === "GET") return ok(devices.must(b));
+        if (m === "PATCH") return ok(await devices.update(b, await body()));
+        if (m === "DELETE") {
+          const d = devices.must(b);
+          await devices.remove(b);
+          if (stores.schedules.get().schedules.some(s => (s.devices || []).includes(b))) {
+            await stores.schedules.update(dd => { for (const s of dd.schedules) if (Array.isArray(s.devices)) s.devices = s.devices.filter(x => x !== b); });
+            emit("schedules", { schedules: stores.schedules.get().schedules });
+          }
+          events.add({ kind: "device", deviceId: b, msg: `Removed ${d.name}` });
+          return ok({ ok: true });
+        }
+        return notAllowed();
+      }
+      if (c === "status" && seg.length === 3) {
+        if (m !== "GET") return notAllowed();
+        devices.must(b);
+        return ok(devices.status(b));
+      }
+      if (c === "command" && seg.length === 3) {
+        if (m !== "POST") return notAllowed();
+        return ok(await devices.command(b, await body()));
+      }
+      throw new HttpError(404, "not found");
+    }
+
     if (a === "schedules") {
       const all = () => stores.schedules.get().schedules;
       const ids = () => new Set(controllers.list().map(x => x.id));
+      const kinds = () => new Map(devices.list().map(d => [d.id, deviceKind(d)]));
       const changed = () => emit("schedules", { schedules: all() });
       if (seg.length === 1) {
         if (m === "GET") return ok({ schedules: all() });
         if (m === "POST") {
-          const v = validateSchedule(await body(), { controllerIds: ids() });
+          const v = validateSchedule(await body(), { controllerIds: ids(), deviceKinds: kinds() });
           const s = await stores.schedules.update(d => {
             if (d.schedules.length >= 500) bad("too many schedules (max 500)");
             const taken = new Set(d.schedules.map(x => x.id));
@@ -346,7 +435,7 @@ export function createApp(opts = {}) {
           const input = await body();
           const cur = all().find(x => x.id === b);
           if (!cur) throw new HttpError(404, "no such schedule");
-          const v = validateSchedule(input, { controllerIds: ids(), partialOf: cur });
+          const v = validateSchedule(input, { controllerIds: ids(), deviceKinds: kinds(), partialOf: cur });
           const s = await stores.schedules.update(d => {
             const i = d.schedules.findIndex(x => x.id === b);
             if (i < 0) throw new HttpError(404, "no such schedule");
@@ -392,9 +481,13 @@ export function createApp(opts = {}) {
         if (!haClient) throw new HttpError(409, "Home Assistant isn't set up");
         const want = (url.searchParams.get("domain") || OUTLET_DOMAINS.join(",")).split(",").map(s => s.trim()).filter(Boolean);
         if (!want.every(d => /^[a-z_]+$/.test(d))) bad("domain must be a list like switch,light");
-        try { return ok({ entities: await haClient.entities(want) }); }
+        // the live cache when connected (instant); otherwise ask HA
+        const registry = await live.registry().catch(() => null);
+        if (live.live && live.states.size) return ok({ entities: entityList(live.allStates(), want, registry) });
+        try { return ok({ entities: await haClient.entities(want, { registry }) }); }
         catch (e) { throw new HttpError(502, e.message); }
       }
+      if (b === "status" && seg.length === 2 && m === "GET") return ok(live.status());
       throw new HttpError(404, "not found");
     }
 
@@ -484,12 +577,13 @@ export function createApp(opts = {}) {
 
   let closing = null;
   const app = {
-    server, stores, controllers, scheduler, sse, events, layouts, version, seeding, options: o,
+    server, stores, controllers, devices, live, scheduler, sse, events, layouts, version, seeding, options: o,
     get ha() { return haClient; },
     async listen(port = 8080, host) {
       await seeding;
       await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, host, () => { server.off("error", reject); resolve(); }); });
       if (o.autostart) { controllers.start(); scheduler.start(); }
+      if (o.haLive) live.start();
       return server.address().port;
     },
     // Graceful shutdown: stop timers, refuse new work, let short requests
@@ -498,6 +592,7 @@ export function createApp(opts = {}) {
       return closing ||= (async () => {
         scheduler.stop();
         controllers.stop();
+        live.stop();
         sse.close();
         for (const s of upgradeSockets) s.destroy();
         await new Promise(resolve => {

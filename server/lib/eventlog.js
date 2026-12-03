@@ -13,9 +13,10 @@ export class EventLog {
     this.timer = null;
   }
 
-  add({ kind, controllerId, scheduleId, ok = true, msg }) {
+  add({ kind, controllerId, deviceId, scheduleId, ok = true, msg }) {
     const entry = { at: new Date().toISOString(), kind: String(kind), ok: !!ok, msg: String(msg ?? "").slice(0, 500) };
     if (controllerId) entry.controllerId = controllerId;
+    if (deviceId) entry.deviceId = deviceId;
     if (scheduleId) entry.scheduleId = scheduleId;
     this.entries.push(entry);
     if (this.entries.length > this.cap) this.entries.splice(0, this.entries.length - this.cap);

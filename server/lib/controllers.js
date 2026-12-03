@@ -267,12 +267,27 @@ export class Controllers {
       if (this.transient.has(c.id)) return;
       let state = "unavailable";
       if (ha) { try { state = await ha.getState(c.outlet.entity_id); } catch (e) { this.log?.debug(`outlet ${c.outlet.entity_id}: ${e.message}`); } }
-      if (!this.statuses.has(c.id) || this.transient.has(c.id)) return;
-      const was = this.statuses.get(c.id).outlet?.state;
-      this.#setStatus(c.id, { outlet: { entity_id: c.outlet.entity_id, state: normState(state) } });
-      if (was === "off" && state === "on") this.pollSoon(c.id);
-      if (state === "off") this.#setStatus(c.id, { online: false, error: "powered off" });
+      this.#applyOutlet(c, state);
     }));
+  }
+
+  #applyOutlet(c, state) {
+    if (!this.statuses.has(c.id) || this.transient.has(c.id)) return;
+    const was = this.statuses.get(c.id).outlet?.state;
+    this.#setStatus(c.id, { outlet: { entity_id: c.outlet.entity_id, state: normState(state) } });
+    if (was === "off" && state === "on") this.pollSoon(c.id);
+    if (state === "off") this.#setStatus(c.id, { online: false, error: "powered off" });
+  }
+
+  // A live Home Assistant state change (lib/ha-live.js): same as a poll result,
+  // only sooner. `stateOf(entity_id)` → "on" | "off" | ... | null (unknown).
+  applyLiveOutlets(changed, stateOf) {
+    for (const c of this.list()) {
+      if (!c.outlet || !changed.has(c.outlet.entity_id)) continue;
+      const state = stateOf(c.outlet.entity_id);
+      if (state === null || state === undefined) continue;
+      this.#applyOutlet(c, String(state));
+    }
   }
 
   // ---------- power ----------

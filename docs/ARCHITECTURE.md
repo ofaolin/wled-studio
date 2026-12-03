@@ -34,7 +34,7 @@ engine/            WLED effect engine → WebAssembly
                    app works without a toolchain)
 emu/               virtual WLED controllers + mock Home Assistant (dev/test only)
   wled-emu.js      one process can host several virtual controllers
-  ha-mock.js       fake Home Assistant REST API with switches linked to emus
+  ha-mock.js       fake Home Assistant (REST + WebSocket): outlets linked to emus, demo Govee/Hue lights, plug, fan
 www/               the web app, no build step, plain ES modules
   index.html       dashboard (controllers overview)
   studio.html      per-controller scene builder (the v1 app, restyled) ?c=<id>
@@ -207,11 +207,12 @@ Status:
 
 The server polls each controller's `/json/si` every 10 s (5 s for controllers
 with an open page, i.e. an open `/c/:id/ws` or a proxied request in the last 30 s) — through the same per-controller queue — and HA outlets
-every 30 s.
+every 30 s (outlet changes also arrive sooner through the live HA connection, see below).
 
 SSE events (`event: <name>\ndata: <json>`): `status` (one Status),
 `controllers` (full list after any change), `schedules`, `layouts`
-(`{id}` changed), `log` (one entry), `hello` on connect, `ping` every 25 s.
+(`{id}` changed), `log` (one entry), `device` / `devices` (Home Assistant
+devices, see below), `hello` on connect, `ping` every 25 s.
 
 ### Controller proxy
 
@@ -274,39 +275,105 @@ DeviceStatus (server → browser):
 { id, kind: "light"|"switch", available: bool, on: bool|null,     // on = any entity on; null = unknown
   entities: [{ entity_id, name, state, available, on,
                brightness: 0..255|null, rgb: [r,g,b]|null, kelvin: number|null, effect: string|null,
+               color_mode: string|null,                       // HA's current color_mode ("rgb", "color_temp", …)
                supports: { brightness, rgb, kelvin, effect },  // from supported_color_modes / effect_list
                effect_list: [string], min_kelvin, max_kelvin }],
-  updatedAt: ISO }
+  error: null | "Home Assistant isn't set up" | "<why HA is unreachable>",
+  updatedAt: ISO }                                               // when this status last changed
 ```
+- `available`: HA reachable and at least one entity not `unavailable`. While
+  HA is unreachable every entity reads `state: "unavailable", available: false,
+  on: null`, and `error` says why. `state: "unknown"` is available with `on: null`.
+- brightness / rgb / kelvin / effect / color_mode are null while the entity is off.
+- supports (lights only; switches/fans/input_booleans are all false): rgb if
+  any of rgb/rgbw/rgbww/hs/xy is in `supported_color_modes`, kelvin if
+  color_temp, brightness if any mode other than onoff; effect if `effect_list`
+  is non-empty. Old integrations without color modes: `supported_features`
+  bits (1 brightness, 2 color temp, 16 color). min/max_kelvin from
+  `min/max_color_temp_kelvin` (or mireds), null when kelvin isn't supported.
 
 ```
 GET    /api/devices                    → { devices }
-POST   /api/devices                    body { name, entities, color? } → device   (entities validated against HA when reachable)
+POST   /api/devices                    body { name, entities, color? } → 201 device   (entities validated against HA when reachable)
+GET    /api/devices/:id                → device
 PATCH  /api/devices/:id | DELETE /api/devices/:id | POST /api/devices/reorder { ids }
-GET    /api/devices/status             → { [id]: DeviceStatus }
+GET    /api/devices/status             → { [id]: DeviceStatus }      (from the live cache: never waits for HA)
+GET    /api/devices/:id/status         → DeviceStatus
 POST   /api/devices/:id/command        body { on?, brightness?, rgb?, kelvin?, effect?, entity_id?, transition? } → DeviceStatus
                                        (entity_id = only that entity of the device; otherwise all; options a
                                         switch/entity can't do are ignored for it, never an error)
-GET    /api/ha/entities?domain=light,switch,input_boolean,fan
-                                       → entities also carry { domain, supports, effect_list, device_class? }
+GET    /api/ha/entities?domain=light,switch,input_boolean,fan      (default domain: switch,light,input_boolean)
+                                       → entities also carry { domain, supports, effect_list, device_class?,
+                                         group?, group_name?, platform? }
+GET    /api/ha/status                  → { configured, mode: "off"|"live"|"polling"|"down", connected, error, wsError }
 ```
-SSE: `device` (one DeviceStatus on every change), `devices` (list after CRUD).
+Validation: name 1–60 chars (trimmed); entities 1–16 distinct ids
+`/^(light|switch|input_boolean|fan)\.[a-z0-9_]+$/`, refused (400 "Home
+Assistant has no entity …") only when HA is reachable and doesn't have it;
+color `#rrggbb` (default: from the palette); at most 100 devices; ids `d_xxxx`.
 
-Live state: the server keeps one WebSocket to HA (`/api/websocket`: auth with
-the token, `subscribe_events` state_changed — or `subscribe_entities`) and
-pushes changes for entities used by devices and controller outlets; it falls
-back to REST polling every 15 s while the socket is down, reconnects with
-backoff, and never blocks requests on HA being slow. Commands go through
+Command details:
+- body: `on` bool, `brightness` 0–255 (0 = turn off), `rgb` [r,g,b] 0–255,
+  `kelvin` 1000–20000, `effect` string, `transition` 0–300 s, `entity_id`
+  (must belong to the device). 400 when none of on/brightness/rgb/kelvin/effect is given.
+- per entity: off (`on: false` or brightness 0) → `<domain>.turn_off`
+  (lights keep `transition`); otherwise brightness/rgb/kelvin/effect imply on →
+  `light.turn_on` with only what that light supports: `rgb_color` wins over
+  `color_temp_kelvin` (HA refuses both); kelvin is clamped to the light's
+  range, and on an rgb-only light (e.g. Govee segments) it is sent as the
+  matching warm/cool white `rgb_color`; `effect` only if it is in the light's
+  `effect_list`. Switches, input_booleans and fans only get turn_on/turn_off.
+- entities with identical calls share one HA request (`entity_id: [...]`), so
+  a 12-segment strip is one call.
+- answers the DeviceStatus right away (optimistic: what was asked, unless HA
+  already reported the real state meanwhile); the live state corrects it.
+- 409 if HA isn't set up; 502 `{ error: "<device>: <what failed>" }` when HA
+  fails or doesn't answer within 8 s. On/off from the API is logged
+  (`kind: "device"`, `deviceId`); failures always are.
+
+Govee: HA's Govee integrations (core "Govee lights local", HACS cloud
+integrations, govee2mqtt) all expose plain `light.*` entities, so nothing is
+Govee-specific: scenes appear as `effect_list` (passed through as `effect`),
+strips whose segments are separate entities become one device with several
+entities (`group` in `/api/ha/entities` is the HA device_id from the entity
+registry, `group_name` the device's name, so the UI can offer "add all
+segments as one device"; best effort, only with the WebSocket up), and
+`entity_id` in a command drives one segment.
+
+SSE: `device` (one DeviceStatus on every change, including HA becoming
+unreachable/reachable), `devices` (`{ devices }` after CRUD).
+
+Live state (`lib/ha-live.js`): the server keeps one WebSocket to HA
+(`/api/websocket`: auth_required → auth with the token → auth_ok,
+`subscribe_events` state_changed, `get_states`, a ping every 30 s — no pong
+in 10 s = reconnect) and a cache of every entity's state; changes for
+entities used by devices go out as `device` events, and controller outlets
+take the same changes (the 30 s outlet poll stays as it was). It also does
+one REST `/api/states` at start, polls `/api/states` every 15 s while the socket is
+down, reconnects with backoff (1, 2, 5, 10, 30, 60 s; a rejected token waits 60 s),
+and starts over when the HA settings change. Without a global `WebSocket`
+(Node 20) it only polls. No request waits on it except `/api/ha/entities`
+(registry, ≤ 5 s) and commands. Commands go through
 `POST /api/services/<domain>/<turn_on|turn_off>`; lights get
 `brightness`, `rgb_color`, `color_temp_kelvin`, `effect`, `transition` only when supported.
 
 Schedules gain `devices: [deviceIds]` (optional, next to `controllers`), and actions apply per target:
 - `power { on }` — controllers (orchestrated as before) and devices (turn_on/turn_off)
-- `brightness { bri }` — controllers and light devices
+- `brightness { bri }` — controllers and light devices (bri 0 turns a light off)
 - `preset`, `state` — controllers only (devices ignored)
 - new `light { rgb?, kelvin?, effect?, bri? }` — light devices (turns them on)
 
 A schedule needs at least one controller or device. Log entries can carry `deviceId`.
+Saved schedules always have `controllers` and `devices` arrays (either may be
+empty; old ones without `devices` run unchanged). Validation: unknown device
+ids are refused; `light` needs at least one of rgb [r,g,b] / kelvin
+1000–20000 / effect / bri 1–255, not rgb and kelvin together, and at least one
+light device; `brightness` needs a controller or a light device; `preset` and
+`state` need a controller. Targets an action doesn't apply to are skipped
+(`"Patio plug: skipped"` in `lastRun.detail`, not a failure). Deleting a device
+removes it from schedules; a schedule left with no targets reports "nothing to do".
+Device failures during a run are also logged as `kind: "device"` with
+`deviceId` and `scheduleId`.
 "All on / All off" on the dashboard includes devices. Devices also appear in
 the setup wizard ("Other lights & devices", optional) and Settings → Devices.
 
@@ -386,10 +453,21 @@ GET  /__emu/state          → internal state for tests (stats: requests, byPath
 POST /__emu/stats/reset    → zero the stats
 ```
 
-`emu/ha-mock.js --port 9200 --token test --link switch.roof_outlet=http://127.0.0.1:9101 ...`
+`emu/ha-mock.js --port 9200 --token test --link switch.roof_outlet=http://127.0.0.1:9101 ... [--no-demo]`
 fakes HA's REST API (`/api/`, `/api/states`, `/api/states/:id`,
-`/api/services/{switch,light,input_boolean}/{turn_on,turn_off,toggle}`)
-and calls `/__emu/power` on the linked emulator.
+`/api/services/{switch,light,input_boolean,fan}/{turn_on,turn_off,toggle}`,
+lights honour brightness / rgb_color / color_temp_kelvin / effect like HA) and
+its WebSocket API (`/api/websocket`: auth flow, `subscribe_events` →
+`state_changed` events, `get_states`, `ping`, `call_service`,
+`config/entity_registry/list`, `config/device_registry/list`), and calls
+`/__emu/power` on the linked emulator. Demo entities (`DEMO_ENTITIES`, off
+with `--no-demo`): `light.govee_porch_strip` (rgb + color temp + scenes
+Sunrise/Aurora/Christmas/Rainbow), `light.govee_strip_seg_1..3` (segments of
+one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
+`input_boolean.holiday_mode`, `fan.porch_fan`. Test routes: `GET /__mock/calls`
+(`{ at, service, entity_id, data }`), `POST /__mock/fail {status, count}`,
+`/__mock/ws {enabled?, drop?, pong?}`, `/__mock/delay {ms}`,
+`/__mock/state {entity_id, state?, attributes?}`.
 
 ## Web app
 

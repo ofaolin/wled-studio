@@ -67,7 +67,8 @@ export function occurrencesBetween(schedule, fromMs, toMs, location) {
 const bad = msg => { throw new HttpError(400, msg); };
 const isInt = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
 
-export function validateSchedule(input, { controllerIds, partialOf } = {}) {
+// deviceKinds: Map device id → "light" | "switch" (unknown ids are refused when given)
+export function validateSchedule(input, { controllerIds, deviceKinds, partialOf } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) bad("schedule must be an object");
   const src = partialOf ? { ...partialOf, ...input } : input;
   const s = {};
@@ -75,13 +76,24 @@ export function validateSchedule(input, { controllerIds, partialOf } = {}) {
   if (!s.name) bad("name is required");
   s.enabled = src.enabled === undefined ? true : !!src.enabled;
 
-  if (!Array.isArray(src.controllers) || !src.controllers.length) bad("pick at least one controller");
-  if (src.controllers.length > 100) bad("too many controllers");
-  s.controllers = [...new Set(src.controllers)];
+  const ctl = src.controllers === undefined || src.controllers === null ? [] : src.controllers;
+  const dev = src.devices === undefined || src.devices === null ? [] : src.devices;
+  if (!Array.isArray(ctl)) bad("controllers must be a list of controller ids");
+  if (!Array.isArray(dev)) bad("devices must be a list of device ids");
+  if (!ctl.length && !dev.length) bad("pick at least one controller or device");
+  if (ctl.length > 100) bad("too many controllers");
+  if (dev.length > 100) bad("too many devices");
+  s.controllers = [...new Set(ctl)];
   for (const id of s.controllers) {
     if (typeof id !== "string") bad("controllers must be ids");
     if (controllerIds && !controllerIds.has(id)) bad("unknown controller: " + id);
   }
+  s.devices = [...new Set(dev)];
+  for (const id of s.devices) {
+    if (typeof id !== "string") bad("devices must be ids");
+    if (deviceKinds && !deviceKinds.has(id)) bad("unknown device: " + id);
+  }
+  const lightDevices = s.devices.filter(id => !deviceKinds || deviceKinds.get(id) === "light").length;
 
   const tr = src.trigger;
   if (!tr || typeof tr !== "object") bad("trigger is required");
@@ -124,7 +136,31 @@ export function validateSchedule(input, { controllerIds, partialOf } = {}) {
   } else if (a.type === "brightness") {
     if (!isInt(a.bri, 0, 255)) bad("action.bri must be 0-255");
     s.action = { type: "brightness", bri: a.bri };
-  } else bad('action.type must be "power", "preset", "state" or "brightness"');
+    if (!s.controllers.length && !lightDevices) bad("brightness needs a controller or a light (switches have no brightness)");
+  } else if (a.type === "light") {
+    const l = { type: "light" };
+    if (a.rgb !== undefined && a.rgb !== null) {
+      if (!Array.isArray(a.rgb) || a.rgb.length !== 3 || !a.rgb.every(v => isInt(v, 0, 255))) bad("action.rgb must be [r, g, b] with 0-255 values");
+      l.rgb = a.rgb.slice();
+    }
+    if (a.kelvin !== undefined && a.kelvin !== null) {
+      if (!isInt(a.kelvin, 1000, 20000)) bad("action.kelvin must be a whole number 1000-20000");
+      if (l.rgb) bad("action: pick a color or a color temperature, not both");
+      l.kelvin = a.kelvin;
+    }
+    if (a.effect !== undefined && a.effect !== null) {
+      if (typeof a.effect !== "string" || !a.effect || a.effect.length > 100) bad("action.effect must be an effect name");
+      l.effect = a.effect;
+    }
+    if (a.bri !== undefined && a.bri !== null) {
+      if (!isInt(a.bri, 1, 255)) bad("action.bri must be 1-255");
+      l.bri = a.bri;
+    }
+    if (Object.keys(l).length === 1) bad("action light needs rgb, kelvin, effect or bri");
+    if (!lightDevices) bad("the light action needs at least one light device");
+    s.action = l;
+  } else bad('action.type must be "power", "preset", "state", "brightness" or "light"');
+  if ((s.action.type === "preset" || s.action.type === "state") && !s.controllers.length) bad(`a ${s.action.type} action needs at least one WLED controller`);
   return s;
 }
 

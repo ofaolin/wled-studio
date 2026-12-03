@@ -26,6 +26,13 @@ export const CONTROLLERS = [
   { key: "prch", id: "c_prch", name: "Porch", leds: 60, flaky: true, color: "#ffb86a", outlet: null },
 ];
 export const OUTLET = { offDelaySec: 2, bootWaitSec: 15 };
+// Home Assistant devices on the mock's demo entities (emu/ha-mock.js DEMO_ENTITIES)
+export const DEVICES = [
+  { key: "strip", id: "d_prch", name: "Porch strip", color: "#4cc38a", entities: ["light.govee_porch_strip"] },
+  { key: "segs", id: "d_segs", name: "Govee strip", color: "#c49bff", entities: ["light.govee_strip_seg_1", "light.govee_strip_seg_2", "light.govee_strip_seg_3"] },
+  { key: "lamp", id: "d_lamp", name: "Hue lamp", color: "#ffe36a", entities: ["light.hue_lamp"] },
+  { key: "plug", id: "d_plug", name: "Patio plug", color: "#6ae0e0", entities: ["switch.patio_plug"] },
+];
 export const HA_TOKEN = "test-token";
 
 function portFree(p) {
@@ -105,6 +112,7 @@ export class Stack {
       id: c.id, name: c.name, host: c.host, color: c.color,
       outlet: c.outlet ? { entity_id: c.outlet, ...OUTLET } : null, order: i,
     })) });
+    await writeJson(path.join(this.dataDir, "devices.json"), { devices: DEVICES.map(({ key, ...d }, i) => ({ ...d, order: i })) });
     await writeJson(path.join(this.dataDir, "settings.json"), { location: { lat: 40.7128, lon: -74.006 }, ha: { url: this.ha.url, token: HA_TOKEN } });
   }
 
@@ -206,6 +214,16 @@ export class Stack {
   async haCalls() { return (await (await fetch(this.ha.url + "/__mock/calls")).json()).calls; }
   // fail the next `count` Home Assistant calls with `status` (0 clears)
   async haFail(status = 500, count = 1) { await fetch(this.ha.url + "/__mock/fail", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ status, count }) }); }
+  // change a Home Assistant entity as if the device did (emits state_changed to the studio's live socket)
+  async haState(entity_id, state, attributes) {
+    const r = await fetch(this.ha.url + "/__mock/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ entity_id, state, attributes }) });
+    return r.json();
+  }
+  async haEntity(entity_id) {
+    return (await fetch(`${this.ha.url}/api/states/${entity_id}`, { headers: { authorization: "Bearer " + HA_TOKEN } })).json();
+  }
+  // { enabled?: bool, drop?: true, pong?: bool }: refuse / drop the HA WebSocket
+  async haWs(opts) { await fetch(this.ha.url + "/__mock/ws", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(opts) }); }
   async debug() { return (await fetch(`http://127.0.0.1:${this.debugPort}/`, { signal: AbortSignal.timeout(5000) })).json(); }
   // put the stack back the way it started: all emulators powered and running, outlets on
   async heal() {

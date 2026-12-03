@@ -2,7 +2,8 @@
 // Local development without Docker (npm run dev):
 //   3 virtual controllers (9101-9103) + mock Home Assistant (9200) + the studio (8080),
 //   data in ./.dev-data, seeded on first run with the controllers, their
-//   outlets and the Home Assistant settings.
+//   outlets, the Home Assistant settings and a few Home Assistant devices
+//   (the mock's Govee strips, Hue lamp and patio plug; seeded once devices.json is missing).
 //
 //   node server/dev.js [--seed-only] [--emu-host 127.0.0.1] [--ha-url http://127.0.0.1:9200] [--fresh]
 //
@@ -30,6 +31,14 @@ const CONTROLLERS = [
   { id: "c_prch", name: "Porch", port: 9103, leds: 60, color: "#ffb86a", outlet: null },
 ];
 
+// Home Assistant devices, on the mock's demo entities (emu/ha-mock.js DEMO_ENTITIES)
+const DEVICES = [
+  { id: "d_prch", name: "Porch strip", color: "#4cc38a", entities: ["light.govee_porch_strip"] },
+  { id: "d_segs", name: "Govee strip", color: "#c49bff", entities: ["light.govee_strip_seg_1", "light.govee_strip_seg_2", "light.govee_strip_seg_3"] },
+  { id: "d_lamp", name: "Hue lamp", color: "#ffe36a", entities: ["light.hue_lamp"] },
+  { id: "d_plug", name: "Patio plug", color: "#6ae0e0", entities: ["switch.patio_plug"] },
+];
+
 async function seed() {
   if (args.includes("--fresh")) fs.rmSync(dataDir, { recursive: true, force: true });
   fs.mkdirSync(dataDir, { recursive: true });
@@ -40,6 +49,10 @@ async function seed() {
       outlet: c.outlet ? { entity_id: c.outlet, offDelaySec: 3, bootWaitSec: 15 } : null, order: i,
     })) }, null, 1));
     console.log(`dev: seeded ${CONTROLLERS.length} virtual controllers in ${dataDir}`);
+  }
+  if (!fs.existsSync(f("devices.json"))) {
+    await writeAtomic(f("devices.json"), JSON.stringify({ devices: DEVICES.map((d, i) => ({ ...d, order: i })) }, null, 1));
+    console.log(`dev: seeded ${DEVICES.length} Home Assistant devices`);
   }
   if (!fs.existsSync(f("settings.json"))) {
     await writeAtomic(f("settings.json"), JSON.stringify({ location: { lat: 40.7128, lon: -74.006 }, ha: { url: haUrl, token: "test" } }, null, 1));

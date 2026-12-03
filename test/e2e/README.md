@@ -8,6 +8,8 @@ The suite runs headless Chromium against the real stack: the studio server (`ser
 | Matrix `c_mtrx` | 256 | `--matrix 16x16` | `switch.matrix_outlet` |
 | Porch `c_prch` | 60 | `--flaky` (503s, latency, 4 sockets) | none |
 
+plus four Home Assistant devices on the mock's demo entities (`DEVICES` in `lib/stack.js`): Porch strip `d_prch` (`light.govee_porch_strip`: rgb, color temperature, Govee scenes as effects), Govee strip `d_segs` (three segment lights of one HA device), Hue lamp `d_lamp` (color temperature only) and Patio plug `d_plug` (`switch.patio_plug`). `stack.haState(entity, state, attributes)` changes an entity as if the device did, and `stack.haWs({ enabled, drop })` refuses or drops the studio's HA WebSocket.
+
 ```
 cd test/e2e
 npm install                  # @playwright/test (Chromium: npx playwright install chromium)

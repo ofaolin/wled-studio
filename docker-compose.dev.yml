@@ -1,5 +1,6 @@
 # Local test setup: the studio built from source, three virtual WLED
-# controllers and a mock Home Assistant whose outlets power two of them.
+# controllers and a mock Home Assistant (REST + WebSocket) whose outlets power
+# two of them, plus demo Govee/Hue lights, a plug and a fan (seeded as devices).
 #   docker compose -f docker-compose.dev.yml up --build
 #   open http://localhost:8080/
 # (Without Docker: npm run dev)
@@ -15,7 +16,8 @@ services:
       LOG_LEVEL: debug
     volumes:
       - studio-dev-data:/data
-    # seed the three virtual controllers (outlets assigned) on first start
+    # seed the three virtual controllers (outlets assigned) on first start,
+    # and the Home Assistant devices once devices.json is missing
     entrypoint: ["sh", "-c", "node /app/server/dev.js --seed-only --emu-host emu --ha-url http://ha:9200 && exec node /app/server/index.js"]
     depends_on: [emu, ha]
 

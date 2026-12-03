@@ -7,6 +7,78 @@ export class HaError extends Error {
 
 export const OUTLET_DOMAINS = ["switch", "light", "input_boolean"];
 export const ENTITY_RE = /^(switch|light|input_boolean)\.[a-z0-9_]+$/;
+// entities a device (devices.json) may drive
+export const DEVICE_DOMAINS = ["light", "switch", "input_boolean", "fan"];
+export const DEVICE_ENTITY_RE = /^(light|switch|input_boolean|fan)\.[a-z0-9_]+$/;
+const ANY_ENTITY_RE = /^[a-z_]+\.[a-z0-9_]+$/;
+const RGB_MODES = ["rgb", "rgbw", "rgbww", "hs", "xy"];
+
+const int255 = v => Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : null;
+const num = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+
+// What a light can do, from its HA attributes (supported_color_modes,
+// effect_list; the legacy supported_features bits for old integrations).
+export function entitySupports(entityId, attrs = {}) {
+  const domain = String(entityId).split(".")[0];
+  if (domain !== "light") return { brightness: false, rgb: false, kelvin: false, effect: false };
+  const modes = Array.isArray(attrs.supported_color_modes) ? attrs.supported_color_modes : null;
+  const feat = Number(attrs.supported_features) || 0;
+  const effects = Array.isArray(attrs.effect_list) && attrs.effect_list.length > 0;
+  if (!modes) return { brightness: !!(feat & 1), rgb: !!(feat & 16), kelvin: !!(feat & 2), effect: effects };
+  return {
+    brightness: modes.some(m => m !== "onoff" && m !== "unknown"),
+    rgb: modes.some(m => RGB_MODES.includes(m)),
+    kelvin: modes.includes("color_temp"),
+    effect: effects,
+  };
+}
+
+// One HA state object → the `entities[]` item of a DeviceStatus.
+// `st` may be null/undefined (not known, or Home Assistant unreachable).
+export function entityStatus(entityId, st) {
+  const a = (st && st.attributes) || {};
+  const state = st ? String(st.state ?? "unknown") : "unavailable";
+  const available = !!st && state !== "unavailable";
+  const on = state === "on" ? true : state === "off" ? false : null;
+  const supports = entitySupports(entityId, a);
+  const isLight = entityId.startsWith("light.");
+  let kelvin = num(a.color_temp_kelvin);
+  if (kelvin === null && num(a.color_temp)) kelvin = Math.round(1e6 / a.color_temp);
+  let minK = num(a.min_color_temp_kelvin), maxK = num(a.max_color_temp_kelvin);
+  if (minK === null && num(a.max_mireds)) minK = Math.round(1e6 / a.max_mireds);
+  if (maxK === null && num(a.min_mireds)) maxK = Math.round(1e6 / a.min_mireds);
+  const rgb = Array.isArray(a.rgb_color) && a.rgb_color.length >= 3 && a.rgb_color.slice(0, 3).every(Number.isFinite) ? a.rgb_color.slice(0, 3).map(int255) : null;
+  return {
+    entity_id: entityId,
+    name: typeof a.friendly_name === "string" && a.friendly_name ? a.friendly_name : entityId,
+    state, available, on: available ? on : null,
+    brightness: isLight && on ? int255(a.brightness) : null,
+    rgb: isLight && on ? rgb : null,
+    kelvin: isLight && on && kelvin !== null ? Math.round(kelvin) : null,
+    effect: isLight && on && typeof a.effect === "string" ? a.effect : null,
+    color_mode: isLight && on && typeof a.color_mode === "string" ? a.color_mode : null,
+    supports,
+    effect_list: Array.isArray(a.effect_list) ? a.effect_list.filter(x => typeof x === "string").slice(0, 500) : [],
+    min_kelvin: supports.kelvin ? minK ?? 2000 : null,
+    max_kelvin: supports.kelvin ? maxK ?? 6500 : null,
+  };
+}
+
+// HA state object → an item of GET /api/ha/entities.
+export function entityListItem(st, reg) {
+  const id = st.entity_id, a = st.attributes || {};
+  const out = { entity_id: id, name: a.friendly_name || id, state: st.state, domain: id.split(".")[0], supports: entitySupports(id, a),
+    effect_list: Array.isArray(a.effect_list) ? a.effect_list.filter(x => typeof x === "string").slice(0, 500) : [] };
+  if (typeof a.device_class === "string") out.device_class = a.device_class;
+  const r = reg?.entities?.get(id);
+  if (r?.device_id) {
+    out.group = r.device_id;
+    const d = reg.devices?.get(r.device_id);
+    if (d) out.group_name = d.name_by_user || d.name || null;
+  }
+  if (r?.platform) out.platform = r.platform;
+  return out;
+}
 
 export function normalizeHaUrl(url) {
   const s = String(url || "").trim().replace(/\/+$/, "").replace(/\/api$/, "");
@@ -76,17 +148,27 @@ export class HaClient {
     }
   }
 
+  // POST /api/services/<domain>/<service> → whatever HA answers (changed states)
+  async callService(domain, service, data) {
+    if (!/^[a-z_]+$/.test(domain) || !/^[a-z_]+$/.test(service)) throw new HaError(`invalid service ${domain}.${service}`);
+    return this.#call("POST", `/api/services/${domain}/${service}`, data);
+  }
+
   async setPower(entityId, on) {
     if (!ENTITY_RE.test(entityId)) throw new HaError("invalid entity id: " + entityId);
     const domain = entityId.split(".")[0];
     await this.#call("POST", `/api/services/${domain}/${on ? "turn_on" : "turn_off"}`, { entity_id: entityId });
   }
 
-  async entities(domains = OUTLET_DOMAINS) {
-    const list = await this.states();
-    return list
-      .filter(s => s && typeof s.entity_id === "string" && domains.includes(s.entity_id.split(".")[0]))
-      .map(s => ({ entity_id: s.entity_id, name: s.attributes?.friendly_name || s.entity_id, state: s.state }))
-      .sort((a, b) => a.entity_id.localeCompare(b.entity_id));
+  async entities(domains = OUTLET_DOMAINS, { states, registry } = {}) {
+    const list = states || await this.states();
+    return entityList(list, domains, registry);
   }
+}
+
+export function entityList(states, domains, registry) {
+  return states
+    .filter(s => s && typeof s.entity_id === "string" && ANY_ENTITY_RE.test(s.entity_id) && domains.includes(s.entity_id.split(".")[0]))
+    .map(s => entityListItem(s, registry))
+    .sort((a, b) => a.entity_id.localeCompare(b.entity_id));
 }
