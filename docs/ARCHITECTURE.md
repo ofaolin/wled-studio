@@ -252,6 +252,64 @@ double-run after restart (persists lastRun), and does not run missed
 schedules older than 2 minutes on start. Sunrise/sunset from `location`
 (NOAA algorithm in `lib/sun.js`, no deps). Results go to the log + SSE.
 
+## Home Assistant devices (lights, switches, outlets)
+
+Anything Home Assistant can switch can sit on the dashboard and in schedules
+next to the WLED controllers: Govee (and Hue, LIFX, Nanoleaf…) lights,
+standalone smart strips, plugs/outlets, input_booleans, fans. They are
+controlled only through HA (the token stays on the server).
+
+```js
+// devices.json
+{ devices: [{
+  id: "d_k3j9", name: "Porch strip", color: "#4cc38a", order: 0,
+  entities: ["light.porch_strip"]   // 1..16 entity ids; several = one card driving them together
+}]}                                  //   (e.g. a Govee strip whose segments HA exposes as separate lights)
+// kind (derived, not stored): "light" if every entity is light.*, otherwise "switch"
+// allowed domains: light, switch, input_boolean, fan
+```
+
+DeviceStatus (server → browser):
+```js
+{ id, kind: "light"|"switch", available: bool, on: bool|null,     // on = any entity on; null = unknown
+  entities: [{ entity_id, name, state, available, on,
+               brightness: 0..255|null, rgb: [r,g,b]|null, kelvin: number|null, effect: string|null,
+               supports: { brightness, rgb, kelvin, effect },  // from supported_color_modes / effect_list
+               effect_list: [string], min_kelvin, max_kelvin }],
+  updatedAt: ISO }
+```
+
+```
+GET    /api/devices                    → { devices }
+POST   /api/devices                    body { name, entities, color? } → device   (entities validated against HA when reachable)
+PATCH  /api/devices/:id | DELETE /api/devices/:id | POST /api/devices/reorder { ids }
+GET    /api/devices/status             → { [id]: DeviceStatus }
+POST   /api/devices/:id/command        body { on?, brightness?, rgb?, kelvin?, effect?, entity_id?, transition? } → DeviceStatus
+                                       (entity_id = only that entity of the device; otherwise all; options a
+                                        switch/entity can't do are ignored for it, never an error)
+GET    /api/ha/entities?domain=light,switch,input_boolean,fan
+                                       → entities also carry { domain, supports, effect_list, device_class? }
+```
+SSE: `device` (one DeviceStatus on every change), `devices` (list after CRUD).
+
+Live state: the server keeps one WebSocket to HA (`/api/websocket`: auth with
+the token, `subscribe_events` state_changed — or `subscribe_entities`) and
+pushes changes for entities used by devices and controller outlets; it falls
+back to REST polling every 15 s while the socket is down, reconnects with
+backoff, and never blocks requests on HA being slow. Commands go through
+`POST /api/services/<domain>/<turn_on|turn_off>`; lights get
+`brightness`, `rgb_color`, `color_temp_kelvin`, `effect`, `transition` only when supported.
+
+Schedules gain `devices: [deviceIds]` (optional, next to `controllers`), and actions apply per target:
+- `power { on }` — controllers (orchestrated as before) and devices (turn_on/turn_off)
+- `brightness { bri }` — controllers and light devices
+- `preset`, `state` — controllers only (devices ignored)
+- new `light { rgb?, kelvin?, effect?, bri? }` — light devices (turns them on)
+
+A schedule needs at least one controller or device. Log entries can carry `deviceId`.
+"All on / All off" on the dashboard includes devices. Devices also appear in
+the setup wizard ("Other lights & devices", optional) and Settings → Devices.
+
 ## WLED engine (WebAssembly)
 
 Real WLED effect code (`wled00/FX.cpp`, `FX_fcn.cpp`, `colors.cpp`, palettes,
