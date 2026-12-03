@@ -21,9 +21,9 @@ test.afterAll(async ({ stack }) => {
 });
 
 test("add a controller: probe shows what answered, then it appears on the dashboard", async ({ page, stack }) => {
-  await page.goto("/");
-  await waitDashboard(page);
-  await page.getByRole("button", { name: "Add controller" }).click();
+  // adding lives in Settings (the dashboard header has no Add button)
+  await page.goto("/settings.html#controllers");
+  await page.locator("#controllers").getByRole("button", { name: "Add controller" }).click();
   const dlg = page.getByRole("dialog", { name: "Add a controller" });
   await expect(dlg).toBeVisible();
   // discovery finds nothing in the test environment and says so
@@ -44,6 +44,8 @@ test("add a controller: probe shows what answered, then it appears on the dashbo
   const added = list.find(c => c.host === `127.0.0.1:${extra.port}`);
   expect(added, "saved with a normalized host").toBeTruthy();
   expect(added.outlet).toBeNull();
+  await page.goto("/");
+  await waitDashboard(page);
   await expect(card(page, added.id).locator(".ctl-state b")).toHaveText(/^(On|Off)$/, { timeout: 20000 });
   await expect(card(page, added.id)).toContainText("42 LEDs");
 });

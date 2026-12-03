@@ -1,6 +1,25 @@
-/* WLED Studio design tokens — shared by every page. Dark only (lights look
-   best on dark); color-scheme is set so form controls match. */
-:root {
+/* WLED Studio design tokens — shared by every page.
+
+   Themes: <html data-theme="midnight|graphite|aurora|ember|daylight"> (set before
+   first paint by the inline script in each page's <head>; js/theme.js changes it).
+   Midnight is the default. Any element can carry data-theme to render in another
+   theme (Settings → Appearance uses that for its live previews).
+
+   Every theme defines the same color tokens. Text tokens (--text, --text-2, --dim,
+   --faint, --accent as link text, the *-fg/-ink pairs) meet WCAG AA (4.5:1) on the
+   surfaces they're used on. Lights read best on dark, so the drawing tokens
+   (--strip-bg, --canvas-*) stay dark in the light theme too.
+
+   Canvas tokens (read with getComputedStyle(document.documentElement); redraw on
+   document "themechange"):
+     --canvas-bg  dark drawing background     --canvas-line   faint path/grid lines
+     --canvas-frame  canvas border            --canvas-label-bg / --canvas-label-fg
+     --canvas-select  selection outline       --strip-bg  behind LED strips (LED off)
+     --canvas-grid / --canvas-grid-major  subtle blueprint grid over --canvas-bg
+     --canvas-row / --canvas-row-focus / --canvas-text  the studio's layer lanes */
+
+/* ---------------------------------------------------------------- Midnight (default) */
+:root, [data-theme=midnight] {
   color-scheme: dark;
 
   /* surfaces, darkest → lightest */
@@ -11,25 +30,321 @@
   --panel-3: #232936;
   --line: #2a303c;
   --line-strong: #39414f;
+  --line-hover: #4a5364;
+  --chrome-bg: #0f121a;            /* sidebar, phone header + tab bar */
+  --card-top: #181c25;             /* cards fade from this to --panel */
+  --input-bg: #0c0e13;
+  --surface-pop: #1a1e28;          /* menus */
+  --surface-toast: #1d222d;
+  --surface-tip: #0a0c10;
+  --tip-fg: #e8ebf1;
 
   /* text */
   --text: #e8ebf1;
   --text-2: #b4bac6;
-  --dim: #858d9c;
-  --faint: #5d6574;
+  --dim: #8a92a1;
+  --faint: #808898;
 
   /* accent + status */
   --accent: #6aa8ff;
   --accent-strong: #8bbcff;
   --accent-ink: #0b1020;           /* text on accent */
   --accent-soft: #1c2a44;          /* selected backgrounds */
+  --accent-fg: #cfe2ff;            /* text on accent-soft */
   --good: #4cc38a;
   --good-soft: #15382a;
+  --good-fg: #8be0b6;
   --warn: #f0b44c;
   --warn-soft: #3a2c12;
+  --warn-fg: #f6cf86;
+  --warn-ink: #1a1200;
   --bad: #ef5b6b;
   --bad-soft: #3d1a20;
+  --bad-fg: #ff9aa5;
+  --bad-ink: #1a0508;
 
+  /* pixel identity */
+  --brand-fg: #ffffff;
+  --brand-accent: #8fb8ff;
+  --dots: #ffffff0b;               /* the faint pixel-dot texture */
+  --knob: #aeb5c2;                 /* switch knob when off */
+  --led-off: #1a1f29;
+
+  /* overlays + depth */
+  --hover: #ffffff0a;
+  --press: #ffffff14;
+  --sunken: #0000001f;
+  --overlay: #05070bcc;
+  --shadow-sm: 0 1px 0 #ffffff0a inset, 0 1px 2px #0000004d;
+  --shadow-inset: 0 1px 0 #00000040 inset;
+  --shadow: 0 1px 0 #ffffff08 inset, 0 8px 24px #00000059;
+  --shadow-pop: 0 12px 40px #000000a6;
+
+  /* drawing surfaces (stay dark in every theme) */
+  --strip-bg: #05060a;
+  --canvas-bg: #0c0e13;
+  --canvas-line: #2a303c;
+  --canvas-frame: #2a303c;
+  --canvas-label-bg: #0a0c10e6;
+  --canvas-label-fg: #e8ebf1;
+  --canvas-select: #6aa8ff;
+  --canvas-grid: #6aa8ff12;             /* blueprint grid: minor lines */
+  --canvas-grid-major: #6aa8ff26;       /* blueprint grid: major lines */
+  --canvas-row: #1b1f27;
+  --canvas-row-focus: #24365a;
+  --canvas-text: #8a91a0;
+}
+
+/* ---------------------------------------------------------------- Graphite: neutral near-black, violet accent */
+[data-theme=graphite] {
+  color-scheme: dark;
+  --bg: #0c0c0d;
+  --bg-raised: #121213;
+  --panel: #161617;
+  --panel-2: #1c1c1e;
+  --panel-3: #242426;
+  --line: #2a2a2d;
+  --line-strong: #39393d;
+  --line-hover: #4b4b50;
+  --chrome-bg: #0f0f10;
+  --card-top: #19191a;
+  --input-bg: #0c0c0d;
+  --surface-pop: #1b1b1d;
+  --surface-toast: #1e1e20;
+  --surface-tip: #09090a;
+  --text: #ededee;
+  --text-2: #bcbcc1;
+  --dim: #8f8f96;
+  --faint: #85858c;
+  --accent: #a594ff;
+  --accent-strong: #bcafff;
+  --accent-ink: #120c2a;
+  --accent-soft: #231f38;
+  --accent-fg: #dcd5ff;
+  --good: #4cc38a;
+  --good-soft: #14322a;
+  --good-fg: #8be0b6;
+  --warn: #f0b44c;
+  --warn-soft: #362a13;
+  --warn-fg: #f6cf86;
+  --bad: #f0606e;
+  --bad-soft: #391a1e;
+  --bad-fg: #ff9aa5;
+  --brand-fg: #ffffff;
+  --brand-accent: #c3b8ff;
+  --dots: #ffffff0a;
+  --knob: #b3b3b8;
+  --led-off: #1d1d20;
+  --overlay: #050506cc;
+  --strip-bg: #050505;
+  --canvas-bg: #0c0c0d;
+  --canvas-line: #2c2c30;
+  --canvas-frame: #2c2c30;
+  --canvas-label-bg: #09090ae6;
+  --canvas-label-fg: #ededee;
+  --canvas-select: #a594ff;
+  --canvas-grid: #a594ff10;             /* blueprint grid: minor lines */
+  --canvas-grid-major: #a594ff22;       /* blueprint grid: major lines */
+  --canvas-row: #1d1d20;
+  --canvas-row-focus: #2d2747;
+  --canvas-text: #8f8f96;
+}
+
+/* ---------------------------------------------------------------- Aurora: deep teal night, cyan-teal accent */
+[data-theme=aurora] {
+  color-scheme: dark;
+  --bg: #091113;
+  --bg-raised: #0d171a;
+  --panel: #101c20;
+  --panel-2: #152328;
+  --panel-3: #1b2c32;
+  --line: #213439;
+  --line-strong: #2e454c;
+  --line-hover: #3e5b63;
+  --chrome-bg: #0b1518;
+  --card-top: #132126;
+  --input-bg: #091113;
+  --surface-pop: #142428;
+  --surface-toast: #16272c;
+  --surface-tip: #070d0f;
+  --text: #e4f1f1;
+  --text-2: #abc3c5;
+  --dim: #7f9da1;
+  --faint: #6f8e92;
+  --accent: #3ddbc6;
+  --accent-strong: #6ae8d7;
+  --accent-ink: #022019;
+  --accent-soft: #0f3330;
+  --accent-fg: #b4f3ea;
+  --good: #5fd08a;
+  --good-soft: #143424;
+  --good-fg: #9fe8b9;
+  --warn: #f2c04f;
+  --warn-soft: #352c12;
+  --warn-fg: #f6d58e;
+  --bad: #f26a78;
+  --bad-soft: #3a1b21;
+  --bad-fg: #ffa3ad;
+  --brand-fg: #f2fffd;
+  --brand-accent: #7cecdc;
+  --dots: #c8fff70b;
+  --knob: #a9bfc2;
+  --led-off: #16252a;
+  --overlay: #030a0bcc;
+  --strip-bg: #030708;
+  --canvas-bg: #091113;
+  --canvas-line: #22363b;
+  --canvas-frame: #22363b;
+  --canvas-label-bg: #070d0fe6;
+  --canvas-label-fg: #e4f1f1;
+  --canvas-select: #3ddbc6;
+  --canvas-grid: #3ddbc611;             /* blueprint grid: minor lines */
+  --canvas-grid-major: #3ddbc624;       /* blueprint grid: major lines */
+  --canvas-row: #142226;
+  --canvas-row-focus: #134039;
+  --canvas-text: #7f9da1;
+}
+
+/* ---------------------------------------------------------------- Ember: warm charcoal, amber accent */
+[data-theme=ember] {
+  color-scheme: dark;
+  --bg: #110e0c;
+  --bg-raised: #171310;
+  --panel: #1b1714;
+  --panel-2: #221d19;
+  --panel-3: #2a2420;
+  --line: #322a25;
+  --line-strong: #433933;
+  --line-hover: #574b43;
+  --chrome-bg: #14110e;
+  --card-top: #1f1a16;
+  --input-bg: #110e0c;
+  --surface-pop: #221d19;
+  --surface-toast: #25201b;
+  --surface-tip: #0c0a08;
+  --text: #f3ece6;
+  --text-2: #cbbfb5;
+  --dim: #a09385;
+  --faint: #93877a;
+  --accent: #ff9e45;
+  --accent-strong: #ffb46f;
+  --accent-ink: #241100;
+  --accent-soft: #3a2413;
+  --accent-fg: #ffd7b0;
+  --good: #6cc78c;
+  --good-soft: #17301f;
+  --good-fg: #a6e2ba;
+  --warn: #f5cd4a;
+  --warn-soft: #382f12;
+  --warn-fg: #f8de8c;
+  --bad: #f2646a;
+  --bad-soft: #3c1a1a;
+  --bad-fg: #ff9fa2;
+  --brand-fg: #fff7f0;
+  --brand-accent: #ffbe7d;
+  --dots: #ffe6cc0b;
+  --knob: #c2b6ab;
+  --led-off: #241e1a;
+  --overlay: #0a0705cc;
+  --strip-bg: #070504;
+  --canvas-bg: #110e0c;
+  --canvas-line: #352c26;
+  --canvas-frame: #352c26;
+  --canvas-label-bg: #0c0a08e6;
+  --canvas-label-fg: #f3ece6;
+  --canvas-select: #ff9e45;
+  --canvas-grid: #ff9e4510;             /* blueprint grid: minor lines */
+  --canvas-grid-major: #ff9e4522;       /* blueprint grid: major lines */
+  --canvas-row: #211c18;
+  --canvas-row-focus: #43301c;
+  --canvas-text: #a09385;
+}
+
+/* ---------------------------------------------------------------- Daylight: light chrome, dark drawing surfaces */
+[data-theme=daylight] {
+  color-scheme: light;
+  --bg: #f4f5f8;
+  --bg-raised: #f9fafb;
+  --panel: #ffffff;
+  --panel-2: #f5f6f8;
+  --panel-3: #eaedf1;
+  --line: #e0e3e9;
+  --line-strong: #cdd2da;
+  --line-hover: #aeb5c1;
+  --chrome-bg: #eceef2;
+  --card-top: #ffffff;
+  --input-bg: #ffffff;
+  --surface-pop: #ffffff;
+  --surface-toast: #ffffff;
+  --surface-tip: #1b1f27;
+  --tip-fg: #f4f5f8;
+  --text: #13161c;
+  --text-2: #394150;
+  --dim: #586172;
+  --faint: #677080;
+  --accent: #2463d8;
+  --accent-strong: #1c52b8;
+  --accent-ink: #ffffff;
+  --accent-soft: #e2ebfc;
+  --accent-fg: #17459e;
+  --good: #16824f;
+  --good-soft: #dcf3e7;
+  --good-fg: #0f6139;
+  --warn: #a8650a;
+  --warn-soft: #fcefd5;
+  --warn-fg: #7a4800;
+  --warn-ink: #ffffff;
+  --bad: #c9303f;
+  --bad-soft: #fde3e6;
+  --bad-fg: #9b1c2a;
+  --bad-ink: #ffffff;
+  --brand-fg: #13161c;
+  --brand-accent: #2463d8;
+  --dots: #1a20300b;
+  --knob: #ffffff;
+  --led-off: #d5d9e0;
+  --hover: #1a20300a;
+  --press: #1a203014;
+  --sunken: #1a203008;
+  --overlay: #1a1f2a73;
+  --shadow-sm: 0 1px 0 #ffffff inset, 0 1px 2px #1a20301f;
+  --shadow-inset: 0 1px 1px #1a20300d inset;
+  --shadow: 0 1px 2px #1a20300f, 0 8px 24px #1a20301a;
+  --shadow-pop: 0 12px 40px #1a203033, 0 2px 6px #1a20301a;
+  --strip-bg: #07080c;
+  --canvas-bg: #10131a;
+  --canvas-line: #2c3340;
+  --canvas-frame: #343b48;
+  --canvas-label-bg: #0b0d12e6;
+  --canvas-label-fg: #eef1f6;
+  --canvas-select: #5b93f5;
+  --canvas-grid: #5b93f514;             /* blueprint grid: minor lines */
+  --canvas-grid-major: #5b93f52a;       /* blueprint grid: major lines */
+  --canvas-row: #1b1f27;
+  --canvas-row-focus: #22365e;
+  --canvas-text: #8f97a6;
+}
+
+/* ---------------------------------------------------------------- derived (per theme scope) */
+:root, [data-theme] {
+  --accent-glow: color-mix(in srgb, var(--accent) 20%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 40%, transparent);
+  --good-line: color-mix(in srgb, var(--good) 35%, transparent);
+  --warn-line: color-mix(in srgb, var(--warn) 35%, transparent);
+  --bad-line: color-mix(in srgb, var(--bad) 40%, transparent);
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  /* the faint rainbow "LED strip" along the chrome's edge */
+  --rainbow-a: 55%;
+  --rainbow: transparent 0%, color-mix(in srgb, #ff3030 var(--rainbow-a), transparent) 12%, color-mix(in srgb, #ff9a1a var(--rainbow-a), transparent) 24%,
+    color-mix(in srgb, #ffe14a var(--rainbow-a), transparent) 36%, color-mix(in srgb, #2bff6a var(--rainbow-a), transparent) 50%,
+    color-mix(in srgb, #2bd4ff var(--rainbow-a), transparent) 64%, color-mix(in srgb, #4d6bff var(--rainbow-a), transparent) 76%,
+    color-mix(in srgb, #c04dff var(--rainbow-a), transparent) 88%, transparent 100%;
+}
+[data-theme=midnight], [data-theme=graphite], [data-theme=aurora], [data-theme=ember] { --rainbow-a: 33%; }
+[data-theme=daylight] { --rainbow-a: 70%; }
+
+/* ---------------------------------------------------------------- non-color tokens */
+:root {
   /* type */
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -55,9 +370,6 @@
   --r-sm: 4px;
   --r: 6px;
   --r-lg: 10px;
-  --shadow: 0 1px 0 #ffffff08 inset, 0 8px 24px #00000059;
-  --shadow-pop: 0 12px 40px #000000a6;
-  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 
   /* motion */
   --ease: cubic-bezier(.2, .7, .2, 1);
@@ -65,10 +377,14 @@
   --t: 200ms;
 
   /* layout */
-  --header-h: 56px;
+  --header-h: 56px;                /* phone top bar (and the setup wizard's header) */
+  --sidebar-w: 236px;              /* expanded sidebar */
+  --rail-w: 64px;                  /* collapsed sidebar */
+  --shell-top: 0px;                /* height of sticky chrome above the content (phones: the top bar) */
   --content-max: 1280px;
   --touch: 40px;                   /* minimum touch target */
 }
+@media (max-width: 760px) { :root { --shell-top: var(--header-h); } }
 @media (prefers-reduced-motion: reduce) {
   :root { --t-fast: 0ms; --t: 0ms; }
 }

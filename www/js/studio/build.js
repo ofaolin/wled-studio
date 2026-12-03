@@ -103,9 +103,20 @@ function sizeCanvas(cv, H) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   return [ctx, W];
 }
+// theme colors for the canvases (tokens.css); re-read when the theme changes
+let themeTok = null;
+function tok(k) {
+  if (!themeTok) {
+    const cs = getComputedStyle(document.documentElement), v = (n, f) => cs.getPropertyValue(n).trim() || f;
+    themeTok = { strip: v("--strip-bg", "#000"), row: v("--canvas-row", "#1b1f27"), rowFocus: v("--canvas-row-focus", "#24365a"),
+      select: v("--canvas-select", "#6aa8ff"), text: v("--canvas-text", "#8a91a0") };
+  }
+  return themeTok[k];
+}
+document.addEventListener("themechange", () => { themeTok = null; draw(); });
 function stripRow(ctx, W, y, h, colorAt) {
   const px = W / COUNT;
-  ctx.fillStyle = "#000"; ctx.fillRect(0, y, W, h);
+  ctx.fillStyle = tok("strip"); ctx.fillRect(0, y, W, h);
   for (let p = 0; p < COUNT; p++) { const c = colorAt(p); if (c) { ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; ctx.fillRect(p * px, y, Math.max(px, 1), h); } }
 }
 let rafL = 0, rafB = 0;
@@ -114,7 +125,7 @@ function drawBuild() { lanesStale = true; if (!rafB) rafB = requestAnimationFram
 function draw() { drawLive(); drawBuild(); }
 function drawLiveNow() {
   const [ctx, W] = sizeCanvas(cvLive, STRIP_H); if (!COUNT) return;
-  if (!frame) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, STRIP_H); return; }
+  if (!frame) { ctx.fillStyle = tok("strip"); ctx.fillRect(0, 0, W, STRIP_H); return; }
   const m = frame.length / 3;
   stripRow(ctx, W, 0, STRIP_H, p => { const j = Math.min(m - 1, Math.floor(p * m / COUNT)) * 3; return [frame[j], frame[j + 1], frame[j + 2]]; });
 }
@@ -142,13 +153,13 @@ function drawLanes(W, LH, dpr) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, LH);
   L.forEach((s, i) => {
     const y = GAP + i * (lh + 2);
-    ctx.fillStyle = i === focus ? "#24365a" : "#1b1f27"; ctx.fillRect(0, y, W, lh);
+    ctx.fillStyle = i === focus ? tok("rowFocus") : tok("row"); ctx.fillRect(0, y, W, lh);
     ctx.globalAlpha = s.on ? 1 : .3; ctx.fillStyle = hex(gam(s.col[0]));
     for (let p = s.start; p < s.stop; p++) if (covers(s, p)) ctx.fillRect(p * px, y, Math.max(px, 1), lh);
     ctx.globalAlpha = 1;
-    if (i === focus || checked.has(i)) { ctx.strokeStyle = i === focus ? "#6aa8ff" : "#6aa8ff88"; ctx.lineWidth = 1; ctx.strokeRect(s.start * px + .5, y + .5, (s.stop - s.start) * px - 1, lh - 1); }
+    if (i === focus || checked.has(i)) { ctx.strokeStyle = tok("select"); ctx.globalAlpha = i === focus ? 1 : .55; ctx.lineWidth = 1; ctx.strokeRect(s.start * px + .5, y + .5, (s.stop - s.start) * px - 1, lh - 1); ctx.globalAlpha = 1; }
   });
-  ctx.fillStyle = "#8a91a0"; ctx.font = "10px system-ui"; ctx.textBaseline = "bottom";
+  ctx.fillStyle = tok("text"); ctx.font = "10px system-ui"; ctx.textBaseline = "bottom";
   // index labels at least ~36 px apart, whatever the width (phones)
   const step = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000].find(s => s * px >= 36) || 10000;
   for (let p = 0; p <= COUNT; p += step) { ctx.fillText(p, Math.min(p * px, W - ctx.measureText(String(p)).width), H); }

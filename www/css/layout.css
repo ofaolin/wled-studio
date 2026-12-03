@@ -45,14 +45,14 @@
 }
 .lp-tools .icon-btn { width: 40px; height: 40px; color: var(--text-2); --btn-bg: transparent; --btn-bd: transparent; box-shadow: none; }
 .lp-tools .icon-btn:hover { --btn-bg: var(--panel-2); color: var(--text); }
-.lp-tools .icon-btn[aria-pressed="true"] { --btn-bg: var(--accent-soft); --btn-bd: var(--accent-line); color: #cfe2ff; }
+.lp-tools .icon-btn[aria-pressed="true"] { --btn-bg: var(--accent-soft); --btn-bd: var(--accent-line); color: var(--accent-fg); }
 .lp-tools .icon-btn[aria-pressed="true"] .icon { color: var(--accent-strong); }
 .lp-tools .lp-tsep { height: 1px; background: var(--line); margin: 4px 6px; flex: none; }
 @media (hover: hover) {
   .lp-tools [data-tip]:hover::after, .lp-tools [data-tip]:focus-visible::after { left: calc(100% + 8px); bottom: auto; top: 50%; transform: translateY(-50%); }
 }
 
-.lp-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); outline: none; }
+.lp-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--canvas-bg); outline: none; }
 .lp-canvas { position: absolute; inset: 0; }
 .lp-canvas canvas { cursor: default; }
 .lp[data-tool=path] .lp-canvas canvas, .lp[data-tool=line] .lp-canvas canvas, .lp[data-tool=rect] .lp-canvas canvas,
@@ -100,7 +100,7 @@
 
 .lp-empty {
   position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s5); overflow: auto;
-  background: radial-gradient(circle at 1px 1px, #ffffff0a 1px, transparent 1.2px) 0 0 / 16px 16px, var(--bg);
+  background: radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 1.2px) 0 0 / 16px 16px, var(--bg);
   z-index: 3;
 }
 .lp-empty-card { max-width: 760px; width: 100%; text-align: center; }
@@ -121,7 +121,7 @@
 .lp-tpl:hover { border-color: var(--line-strong); background: var(--panel-2); }
 .lp-tpl[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .lp-tpl:focus-visible { box-shadow: var(--focus); }
-.lp-tpl svg { width: 100%; aspect-ratio: 16 / 9; height: auto; color: #ffcf7a; background: var(--bg); border-radius: var(--r); border: 1px solid #ffffff08; }
+.lp-tpl svg { width: 100%; aspect-ratio: 16 / 9; height: auto; color: #ffcf7a; background: var(--canvas-bg); border-radius: var(--r); border: 1px solid #ffffff08; }
 .lp-tpl b { font-weight: 600; font-size: var(--fs-md); padding: 0 2px; }
 .lp-tpl span { font-size: var(--fs-xs); color: var(--dim); padding: 0 2px 2px; }
 
@@ -173,7 +173,7 @@
 .lp-origin button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .lp-origin button[aria-pressed="true"] i { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
 .lp-warn { display: flex; flex-direction: column; gap: 4px; }
-.lp-warn div { font-size: var(--fs-sm); color: #f6cf86; display: flex; gap: 6px; align-items: flex-start; }
+.lp-warn div { font-size: var(--fs-sm); color: var(--warn-fg); display: flex; gap: 6px; align-items: flex-start; }
 .lp-warn .icon { margin-top: 2px; color: var(--warn); }
 
 /* sections */
@@ -201,7 +201,7 @@
 .lp-seg-full > button { flex: 1 1 0; }
 .lp-line-colors { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .lp-line-colors .chip { gap: 7px; }
-.lp-line-colors .chip[aria-checked="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: #cfe2ff; }
+.lp-line-colors .chip[aria-checked="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-fg); }
 .lp-line-colors .swatch { width: 10px; height: 10px; border-radius: 2px; }
 .lp-trace-btn { justify-content: flex-start; width: 100%; }
 .lp-trace-btn span { flex: 1; text-align: left; }
@@ -214,7 +214,7 @@
 .lp-busy {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; pointer-events: none;
   display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: var(--r-lg);
-  background: #0a0c10eb; border: 1px solid var(--accent-line); box-shadow: var(--shadow-pop), 0 0 24px #6aa8ff26;
+  background: #0a0c10eb; border: 1px solid var(--accent-line); box-shadow: var(--shadow-pop), 0 0 24px var(--accent-glow);
   color: var(--text); font-size: var(--fs-md); font-weight: 500; white-space: nowrap;
 }
 .lp-busy .spinner { color: var(--accent); }

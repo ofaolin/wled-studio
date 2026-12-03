@@ -86,7 +86,7 @@ test("interaction latency (Event Timing) for common actions, 4× CPU", async ({ 
   await measure(d, "dashboard: power switch tap", () => d.locator(`.ctl-card[data-id="${stack.ctl.prch.id}"]`).getByRole("switch").click());
   await sleep(3000);
   await d.locator(`.ctl-card[data-id="${stack.ctl.prch.id}"]`).getByRole("switch").click().catch(() => {});
-  await measure(d, "dashboard: open Add controller", () => d.getByRole("button", { name: "Add controller" }).click());
+  await measure(d, "dashboard: open a controller's settings", () => d.locator(`.ctl-card[data-id="${stack.ctl.roof.id}"] [data-edit]`).click());
   await d.keyboard.press("Escape");
   // studio
   const s = await phonePage(newPage, 4);

@@ -84,13 +84,18 @@ export class LiveLink {
   }
 }
 
+// the strip's dark bezel color (tokens.css --strip-bg), re-read when the theme changes
+let stripCol = "";
+const stripBg = () => stripCol ||= getComputedStyle(document.documentElement).getPropertyValue("--strip-bg").trim() || "#05060a";
+document.addEventListener("themechange", () => { stripCol = ""; });
+
 /** Paint LED colors along a canvas (sized to its CSS box × devicePixelRatio). */
 export function drawStrip(cv, data, { gap = true, max } = {}) {
   const W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
   const dpr = Math.min(2, devicePixelRatio || 1), w = Math.round(W * dpr), h = Math.round(H * dpr);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const ctx = cv.getContext("2d");
-  ctx.fillStyle = "#05060a"; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = stripBg(); ctx.fillRect(0, 0, w, h);
   if (!data) return;
   const n = Array.isArray(data) ? data.length : Math.floor(data.length / 3);
   const cells = Math.min(n, max || Math.floor(w / (gap ? 3 : 1)) || n), step = n / cells, cw = w / cells;

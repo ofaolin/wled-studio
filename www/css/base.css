@@ -1,5 +1,5 @@
 /* WLED Studio — base: font, reset, typography, page layout and the app shell
-   (header, nav, bottom tab bar). Load after tokens.css, before components.css. */
+   (sidebar, phone top bar + bottom tab bar). Load after tokens.css, before components.css. */
 
 @font-face {
   font-family: "Silkscreen";
@@ -15,12 +15,6 @@
 :root {
   /* added tokens (shell + components) */
   --tabbar-h: 60px;
-  --accent-glow: #6aa8ff33;
-  --accent-line: #6aa8ff66;
-  --hover: #ffffff0a;
-  --press: #ffffff14;
-  --overlay: #05070bcc;
-  --led-off: #1a1f29;
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --gutter: var(--s5);
@@ -29,6 +23,8 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-color: var(--line-strong) transparent; }
+/* switching themes: colors change at once, no transitions mid-switch */
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
 body {
   margin: 0; min-height: 100vh; min-height: 100dvh;
   background: var(--bg);
@@ -87,7 +83,10 @@ kbd { padding: 1px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 .icon { flex: none; display: inline-block; vertical-align: middle; }
 
 /* ======================================================================
-   App shell
+   App shell: a collapsible sidebar (≥ 761 px), a slim top bar + bottom tab
+   bar on phones. <html data-sidebar="expanded|collapsed"> is set before first
+   paint, so the content's offset never jumps; the sidebar itself is position:
+   fixed and drawn by js/shell.js.
    ====================================================================== */
 .skip-link {
   position: absolute; left: var(--s3); top: -100px; z-index: 100;
@@ -96,51 +95,102 @@ kbd { padding: 1px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 }
 .skip-link:focus { top: calc(var(--sat) + var(--s2)); text-decoration: none; }
 
-.app-header {
-  position: sticky; top: 0; z-index: 40;
-  padding-top: var(--sat);
-  background:
-    radial-gradient(circle at 1px 1px, #ffffff0b 1px, transparent 1.2px) 0 0 / 6px 6px,
-    linear-gradient(180deg, #131722f2, #0f121af2);
-  border-bottom: 1px solid var(--line);
-  backdrop-filter: saturate(140%) blur(10px);
-  -webkit-backdrop-filter: saturate(140%) blur(10px);
+html { --sb-w: var(--sidebar-w); }
+html[data-sidebar=collapsed] { --sb-w: var(--rail-w); }
+@media (min-width: 761px) {
+  html[data-sidebar] body { padding-left: var(--sb-w); }
+  html.sb-anim body { transition: padding-left var(--t) var(--ease); }
 }
-/* the faint rainbow "LED strip" along the header's lower edge */
-.app-header::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
-  background: linear-gradient(90deg, transparent 0%, #ff303055 12%, #ff9a1a55 24%, #ffe14a55 36%, #2bff6a55 50%, #2bd4ff55 64%, #4d6bff55 76%, #c04dff55 88%, transparent 100%);
-  pointer-events: none;
-}
-.app-header-inner {
-  height: var(--header-h); max-width: calc(var(--content-max) + 2 * var(--gutter)); margin: 0 auto;
-  padding: 0 var(--gutter); display: flex; align-items: center; gap: var(--s4);
-}
+
+/* brand (pixel logo) — sidebar, phone top bar and the setup wizard */
 .brand { display: flex; align-items: center; gap: 10px; color: var(--text); flex: none; border-radius: var(--r); padding: 4px 2px; }
 .brand:hover { text-decoration: none; color: var(--text); }
-.brand-mark { width: 38px; height: 18px; image-rendering: pixelated; }
-.brand-word { display: flex; flex-direction: column; gap: 3px; }
-.brand-word b { font-family: var(--font-pixel); font-weight: 400; font-size: 16px; line-height: 1; letter-spacing: .02em; color: #fff; -webkit-font-smoothing: none; }
-.brand-word b span { color: #8fb8ff; }
+.brand-mark { width: 38px; height: 18px; image-rendering: pixelated; flex: none; }
+.brand-word { display: flex; flex-direction: column; gap: 3px; white-space: nowrap; }
+.brand-word b { font-family: var(--font-pixel); font-weight: 400; font-size: 16px; line-height: 1; letter-spacing: .02em; color: var(--brand-fg); -webkit-font-smoothing: none; }
+.brand-word b span { color: var(--brand-accent); }
 
-.app-nav { display: flex; align-items: center; gap: 2px; }
-.nav-link {
-  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px;
-  border-radius: var(--r); color: var(--dim); font-weight: 500; font-size: var(--fs-md);
+/* ---------- sidebar ---------- */
+.sidebar {
+  position: fixed; z-index: 45; inset: 0 auto 0 0; width: var(--sb-w);
+  display: flex; flex-direction: column; padding-top: var(--sat);
+  background:
+    linear-gradient(180deg, var(--rainbow)) right 0 top 0 / 1px 100% no-repeat,
+    radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 1.2px) 0 0 / 6px 6px,
+    var(--chrome-bg);
+  border-right: 1px solid var(--line);
+  overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+html.sb-anim .sidebar { transition: width var(--t) var(--ease); }
+.sidebar::-webkit-scrollbar { display: none; }
+.sb-head { display: flex; align-items: center; height: var(--header-h); padding: 0 11px; flex: none; }
+.sb-head .brand { padding: 4px 2px; min-width: 0; }
+.sb-section { display: flex; flex-direction: column; gap: 2px; padding: var(--s2) 12px; }
+.sb-section + .sb-section { padding-top: var(--s3); }
+.sb-label {
+  display: block; height: 22px; padding: 4px 12px 0; font-family: var(--font-pixel); font-size: 8px; line-height: 1;
+  text-transform: uppercase; color: var(--faint); white-space: nowrap; -webkit-font-smoothing: none;
+}
+/* one row: nav links, the footer's buttons and status */
+.sb-item {
+  position: relative; display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px;
+  border: 0; border-radius: var(--r); background: none; color: var(--dim); font: 500 var(--fs-md)/1 var(--font);
+  white-space: nowrap; overflow: hidden; text-align: left; cursor: pointer; flex: none;
   transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
 }
-.nav-link:hover { color: var(--text); background: var(--hover); text-decoration: none; }
-.nav-link[aria-current="page"] { color: var(--text); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line); }
-.nav-link[aria-current="page"] .icon { color: var(--accent); }
+.sb-item .icon { flex: none; }
+.sb-item:hover { color: var(--text); background: var(--hover); text-decoration: none; }
+.sb-item:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); border-radius: var(--r); }
+.sb-item[aria-current="page"] { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); font-weight: 600; }
+.sb-item[aria-current="page"] .icon { color: var(--accent); }
+/* the current page's "LED": a lit pixel column on the sidebar's edge */
+.sb-item[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 2px 2px 0; background: var(--accent); box-shadow: 0 0 8px var(--accent-glow); }
+.sb-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; transition: opacity var(--t) var(--ease); }
+.sb-meta { color: var(--faint); font-size: var(--fs-sm); font-weight: 400; transition: opacity var(--t) var(--ease); }
+.sb-foot { margin-top: auto; padding: var(--s2) 12px var(--s3); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
 
-.header-tools { margin-left: auto; display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.conn {
-  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 999px;
-  font-size: var(--fs-sm); color: var(--dim); border: 1px solid var(--line); background: var(--bg-raised); white-space: nowrap;
+/* controller switcher + connection status, sidebar flavor */
+.sidebar .switcher { width: 100%; }
+.sidebar .switcher-btn {
+  width: 100%; height: 40px; justify-content: flex-start; gap: 10px; padding: 0 10px 0 13px;
+  background: var(--panel); border-color: var(--line); box-shadow: var(--shadow-sm); overflow: hidden;
 }
-.conn .conn-text { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.sidebar .switcher-btn:hover { background: var(--panel-2); border-color: var(--line-strong); }
+.sidebar .switcher-btn .truncate { flex: 1; max-width: none !important; text-align: left; }
+.sidebar .switcher-btn .icon { color: var(--dim); }
+.conn { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--dim); white-space: nowrap; }
+.sidebar .conn { display: flex; height: 32px; flex: none; border: 0; background: none; padding: 0 12px 0 16px; gap: 16px; border-radius: var(--r); color: var(--dim); overflow: hidden; }
+.sidebar .conn .conn-text { max-width: none; transition: opacity var(--t) var(--ease); }
 
-/* bottom tab bar (phones) */
+/* collapsed: an icon rail; labels stay in the accessibility tree, tooltips show them */
+html[data-sidebar=collapsed] .sidebar .sb-text,
+html[data-sidebar=collapsed] .sidebar .sb-meta,
+html[data-sidebar=collapsed] .sidebar .brand-word,
+html[data-sidebar=collapsed] .sidebar .conn-text,
+html[data-sidebar=collapsed] .sidebar .switcher-btn .truncate,
+html[data-sidebar=collapsed] .sidebar .switcher-btn .icon { opacity: 0; }
+html[data-sidebar=collapsed] .sidebar .sb-label { opacity: 0; height: 9px; }
+html[data-sidebar=collapsed] .sidebar .switcher-btn { width: 40px; padding: 0 0 0 13px; }
+.sidebar .sb-label { transition: opacity var(--t) var(--ease), height var(--t) var(--ease); }
+
+/* tooltip for the collapsed rail (one element, positioned by js/shell.js) */
+.sb-tip {
+  position: fixed; z-index: 90; pointer-events: none; padding: 6px 9px; border-radius: var(--r-sm);
+  background: var(--surface-tip); color: var(--tip-fg); border: 1px solid var(--line-strong);
+  font: 500 var(--fs-sm)/1.2 var(--font); white-space: nowrap; box-shadow: 0 4px 16px #0006;
+  transform: translateY(-50%); animation: tip-in var(--t-fast) var(--ease);
+}
+
+/* popover menus opened from the shell (switcher, theme) are fixed to the viewport */
+.menu.shell-menu { position: fixed; }
+
+/* theme quick-switch swatches */
+.theme-swatch { display: inline-grid; grid-template-columns: 1fr 1fr; width: 18px; height: 18px; border-radius: 4px; overflow: hidden; flex: none; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.theme-swatch i:first-child { background: var(--sw-bg); }
+.theme-swatch i:last-child { background: var(--sw-accent); }
+
+/* ---------- phone top bar (≤ 760 px; hidden above) ---------- */
+.app-header { display: none; }
 .tabbar { display: none; }
 
 .app-main {
@@ -163,26 +213,34 @@ kbd { padding: 1px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 .section-head h2 { font-size: var(--fs-lg); }
 .section-head .px-label { margin-top: 2px; }
 
-/* tablets: the full nav, the controller switcher and the status must fit on one line */
-@media (min-width: 761px) and (max-width: 1040px) {
-  .app-header-inner { gap: var(--s3); }
-  .nav-link { padding: 0 10px; gap: 6px; }
-  .conn .conn-text { display: none; }
-  .conn { padding: 0; width: 30px; justify-content: center; }
-  .page-studio .brand-word { display: none; }
-}
 @media (max-width: 760px) {
-  .app-nav { display: none; }
-  .page-studio .brand-word { display: none; }
-  .brand-mark { width: 38px; height: 18px; }
-  .app-header-inner { gap: var(--s3); }
-  .conn .conn-text { display: none; }
-  .conn { padding: 0; width: 30px; justify-content: center; }
+  .sidebar { display: none; }
+  .app-header {
+    display: block; position: sticky; top: 0; z-index: 40; padding-top: var(--sat);
+    background:
+      radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 1.2px) 0 0 / 6px 6px,
+      color-mix(in srgb, var(--chrome-bg) 94%, transparent);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: saturate(140%) blur(10px); -webkit-backdrop-filter: saturate(140%) blur(10px);
+  }
+  /* the faint rainbow "LED strip" along the top bar's lower edge */
+  .app-header::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+    background: linear-gradient(90deg, var(--rainbow)); pointer-events: none;
+  }
+  .app-header-inner { height: var(--header-h); padding: 0 var(--gutter); display: flex; align-items: center; gap: var(--s2); }
+  .header-tools { margin-left: auto; display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+  .page-studio .app-header .brand-word { display: none; }
+  .app-header .switcher-btn .truncate { max-width: 130px !important; }
+  .app-header .conn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-raised); }
+  .app-header .conn .conn-text { display: none; }
+  .app-header .sb-theme { width: 32px; height: 32px; padding: 0; border-radius: 999px; justify-content: center; border: 1px solid var(--line); background: var(--bg-raised); color: var(--text-2); }
+  .app-header .sb-theme .sb-text, .app-header .sb-theme .sb-meta { display: none; }
   .tabbar {
     display: grid; grid-template-columns: repeat(4, 1fr);
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
     height: calc(var(--tabbar-h) + var(--sab)); padding-bottom: var(--sab);
-    background: #10131bf2; border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--chrome-bg) 95%, transparent); border-top: 1px solid var(--line);
     backdrop-filter: saturate(140%) blur(12px); -webkit-backdrop-filter: saturate(140%) blur(12px);
   }
   .tab-link {
@@ -190,10 +248,11 @@ kbd { padding: 1px 5px; border: 1px solid var(--line-strong); border-bottom-widt
     color: var(--dim); font-size: 11px; font-weight: 500; min-height: var(--touch);
   }
   .tab-link:hover { text-decoration: none; color: var(--text); }
+  .tab-link:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
   .tab-link[aria-current="page"] { color: var(--text); }
   .tab-link[aria-current="page"] .icon { color: var(--accent); }
   .tab-link .tab-ind { width: 18px; height: 2px; background: transparent; margin-top: -2px; }
-  .tab-link[aria-current="page"] .tab-ind { background: var(--accent); }
+  .tab-link[aria-current="page"] .tab-ind { background: var(--accent); box-shadow: 0 0 6px var(--accent-glow); }
   body.has-tabbar { padding-bottom: calc(var(--tabbar-h) + var(--sab)); }
   .app-main { padding-top: var(--s4); padding-bottom: var(--s6); }
   .page-head { margin-bottom: var(--s4); align-items: flex-start; }

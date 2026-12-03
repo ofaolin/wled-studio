@@ -98,7 +98,7 @@ function renderPatInfo() {
 // LEDs outside Where dimmed and Where's range(s) underlined.
 function drawTile() {
   const cv = $("#tile"), H = 16, [ctx, W] = sizeCanvas(cv, H);
-  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = tok("strip"); ctx.fillRect(0, 0, W, H);
   if ($("#pover").value === "all" || !COUNT) {
     const n = Math.max(cells.length * 4, 60), px = W / n;
     for (let p = 0; p < n; p++) { const c = cellColor(cells[p % cells.length]); if (c) { ctx.fillStyle = c; ctx.fillRect(p * px + .5, 2, Math.max(px - 1, 1), H - 4); } }
@@ -111,7 +111,7 @@ function drawTile() {
     ctx.globalAlpha = inside(p) ? 1 : .4; ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
     ctx.fillRect(p * px, 1, Math.max(px, 1), H - 6);
   }
-  ctx.globalAlpha = 1; ctx.fillStyle = "#6aa8ff";
+  ctx.globalAlpha = 1; ctx.fillStyle = tok("select");
   for (const [a, b] of rs) ctx.fillRect(a * px, H - 3, Math.max((b - a) * px, 1), 3);
 }
 $("#paints").addEventListener("click", e => {

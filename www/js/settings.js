@@ -9,10 +9,11 @@ import { deviceIcon, statusLabel } from "./device-util.js";
 import { sunTimes } from "./sun.js";
 import { holidayPicker, teamPicker, saveColorSets } from "./colorset-picker.js";
 import { resolve } from "./colorsets/index.js";
+import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
 
 const setupAgain = h("a", { class: "btn btn-subtle", href: "setup.html?step=welcome", "data-setup-again": "" }); setupAgain.innerHTML = `${icon("sparkle")}<span>Run setup again</span>`;
-const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant, your location and color sets.", actions: [setupAgain] });
-const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["devices", "Devices", "bulb"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["about", "About", "info"]];
+const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant, your location, color sets and appearance.", actions: [setupAgain] });
+const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["devices", "Devices", "bulb"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["appearance", "Appearance", "contrast"], ["about", "About", "info"]];
 main.insertAdjacentHTML("beforeend", `
   <div class="settings">
     <nav class="settings-nav" aria-label="Settings sections">${SECTIONS.map(([id, n, ic]) => `<a href="#${id}" data-sec="${id}">${icon(ic)}<span>${n}</span></a>`).join("")}</nav>
@@ -64,6 +65,26 @@ main.insertAdjacentHTML("beforeend", `
         <div class="card card-pad cs-panel" id="cs-holidays" role="tabpanel" aria-labelledby="cs-tab-h"><div class="sk-line" style="width:40%"></div></div>
         <div class="card card-pad cs-panel" id="cs-teams" role="tabpanel" aria-labelledby="cs-tab-t" hidden></div>
       </section>
+      <section class="settings-sec" id="appearance" aria-labelledby="h-app">
+        <div class="sec-head"><div><h2 id="h-app">Appearance</h2><p class="sec-sub">How the studio looks in this browser. LED strips and layouts stay on dark in every theme, so the lights read true.</p></div></div>
+        <div class="card card-pad stack gap-4">
+          <div class="theme-grid" role="radiogroup" aria-labelledby="h-app-theme"><span class="sr-only" id="h-app-theme">Theme</span>
+            ${THEMES.map(t => `<label class="theme-card">
+              <input type="radio" class="sr-only" name="theme" value="${t.id}" data-theme-pick>
+              <span class="theme-preview" data-theme="${t.id}" aria-hidden="true">
+                <span class="tp-side"><i class="tp-logo"></i><i class="tp-nav on"></i><i class="tp-nav"></i><i class="tp-nav"></i></span>
+                <span class="tp-main"><i class="tp-title"></i>
+                  <span class="tp-card"><span class="tp-strip">${["#ff3030", "#ff9a1a", "#ffe14a", "#2bff6a", "#2bd4ff", "#4d6bff", "#c04dff", "#ff40c0"].map(c => `<i style="--c:${c}"></i>`).join("")}</span>
+                    <span class="tp-row"><i class="tp-btn"></i><i class="tp-line"></i><i class="tp-dot"></i></span></span></span>
+              </span>
+              <span class="theme-meta"><span class="theme-name">${t.name}${t.id === "midnight" ? ` <span class="badge badge-outline">Default</span>` : ""}</span><span class="theme-note">${t.note}</span></span>
+              <span class="theme-check">${icon("check")}</span>
+            </label>`).join("")}
+          </div>
+          <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="sb-compact">Compact sidebar</label><div class="form-row-sub">Show the sidebar as a rail of icons. <kbd>Ctrl</kbd> + <kbd>\\</kbd> switches it on any page.</div></div>
+            <input type="checkbox" class="switch" role="switch" id="sb-compact"></div>
+        </div>
+      </section>
       <section class="settings-sec" id="about" aria-labelledby="h-about">
         <div class="sec-head"><div><h2 id="h-about">About</h2></div></div>
         <div class="card card-pad row gap-4 wrap">
@@ -90,6 +111,19 @@ const secObs = new IntersectionObserver(es => {
 }, { rootMargin: "-20% 0px -60% 0px" });
 main.querySelectorAll(".settings-sec").forEach(s => secObs.observe(s));
 navLinks[0].setAttribute("aria-current", "true");
+
+/* ------------------------------------------- appearance */
+const syncAppearance = () => {
+  for (const r of main.querySelectorAll("[data-theme-pick]")) r.checked = r.value === getTheme();
+  $("#sb-compact").checked = isCollapsed();
+};
+syncAppearance();
+main.addEventListener("change", e => {
+  if (e.target.matches("[data-theme-pick]")) setTheme(e.target.value);
+  if (e.target.id === "sb-compact") setCollapsed(e.target.checked);
+});
+document.addEventListener("themechange", syncAppearance);
+document.addEventListener("sidebarchange", syncAppearance);
 
 /* ------------------------------------------- controllers */
 async function loadControllers() {

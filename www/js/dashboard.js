@@ -19,8 +19,8 @@ const main = mountShell({ page: "dashboard", title: "Dashboard", subtitle: "Ever
 
 const allOn = h("button", { class: "btn btn-subtle", type: "button" }); allOn.innerHTML = `${icon("power")}<span>All on</span>`;
 const allOff = h("button", { class: "btn btn-subtle", type: "button" }); allOff.innerHTML = `${icon("moon")}<span>All off</span>`;
-const addBtn = h("button", { class: "btn btn-primary", type: "button" }); addBtn.innerHTML = `${icon("plus")}<span>Add controller</span>`;
-setPageActions([allOn, allOff, addBtn]);
+// adding controllers lives in Settings, the empty state and the setup wizard
+setPageActions([allOn, allOff]);
 
 main.insertAdjacentHTML("beforeend", `
   <section class="lv" id="layoutView" hidden></section>
@@ -420,7 +420,6 @@ async function powerAll(on, btn) {
 }
 allOn.onclick = () => powerAll(true, allOn);
 allOff.onclick = () => powerAll(false, allOff);
-addBtn.onclick = () => openControllerDialog({ onSaved: () => loadAll() });
 
 /* ---------------------------------------------------- live updates */
 subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); layoutView.refresh(); });

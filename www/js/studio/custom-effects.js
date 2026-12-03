@@ -268,7 +268,7 @@ function effTick(ts) {
   const n = eff.frames.length, [i, , mix] = effMixer(eff, effT), P = eff.block + eff.gap;
   const [ctx, W] = sizeCanvas($("#cvEff"), 22); stripRow(ctx, W, 0, 22, p => gam(mix(p % P)));
   const [bx, BW] = sizeCanvas($("#cvEffBlock"), 30), cw = Math.min(40, BW / P);
-  bx.fillStyle = "#000"; bx.fillRect(0, 0, BW, 30);
+  bx.fillStyle = tok("strip"); bx.fillRect(0, 0, BW, 30);
   for (let q = 0; q < P; q++) { const c = gam(mix(q)); bx.fillStyle = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; bx.fillRect(q * cw + 1, 2, cw - 2, 26); }
   if (i !== effCur) {
     effCur = i; $("#efffr").textContent = `frame ${i + 1} of ${n}`;

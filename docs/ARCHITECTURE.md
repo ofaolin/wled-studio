@@ -521,7 +521,12 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
 ## Web app
 
 - Plain ES modules, no build step, no frameworks. Shared design system in
-  `www/css/`, shared header/nav in `www/js/shell.js`.
+  `www/css/`, shared app shell in `www/js/shell.js`: a collapsible left sidebar
+  (pixel logo, nav, controller switcher, server status, theme quick switch,
+  collapse; collapsed = an icon rail with tooltips, Ctrl+\ toggles) on tablets and
+  desktops; a slim top bar + bottom tab bar on phones (≤ 760 px). The collapsed
+  state is per browser (`localStorage` `wledStudio:sidebar`; default collapsed
+  under 1100 px wide).
 - Pages: Dashboard (controller cards: status, outlet, power, brightness,
   live mini-strip, quick presets) · Studio (per controller) · Layouts ·
   Schedules · Settings · Setup.
@@ -570,9 +575,19 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   global scope, v1 code); `?host=` still runs it directly against a controller without the server.
 - Mobile first: works at 360 px wide, touch targets ≥ 40 px, no horizontal
   scroll, installable (manifest + icons), respects reduced motion.
-- Theme: dark, deep navy/charcoal surfaces, one accent (`#6aa8ff`),
-  pixel-art icons drawn as crisp SVG `<rect>`s, pixel font only for small
-  accents (logo, section labels), system UI font for everything else.
+- Themes (`www/css/tokens.css`, `www/js/theme.js`): Midnight (default: deep navy,
+  accent `#6aa8ff`), Graphite (neutral near-black, `#a594ff`), Aurora (teal night,
+  `#3ddbc6`), Ember (warm charcoal, `#ff9e45`) and Daylight (light, `#2463d8`). Every
+  theme defines the same tokens, text meets WCAG AA, and drawing surfaces stay dark
+  (`--strip-bg`, `--canvas-bg`, `--canvas-line`, `--canvas-grid`, `--canvas-grid-major`,
+  `--canvas-frame`, `--canvas-label-bg/-fg`, `--canvas-select`). Picked in Settings →
+  Appearance (live previews) or the sidebar's quick switch; stored per browser
+  (`wledStudio:theme`); an inline script in each page's `<head>` puts
+  `data-theme`/`data-sidebar` on `<html>` before first paint; until the user picks
+  one the theme follows `prefers-color-scheme`. Changing it dispatches
+  `document` `themechange` (`detail.theme`) so canvases re-read tokens and redraw.
+  Pixel-art icons drawn as crisp SVG `<rect>`s, pixel font only for small accents
+  (logo, section labels), system UI font for everything else.
 
 ## Ports used in development
 

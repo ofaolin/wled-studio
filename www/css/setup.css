@@ -17,7 +17,7 @@
 .csp-chips { display: grid; gap: var(--s2); grid-template-columns: repeat(auto-fill, minmax(min(100%, 232px), 1fr)); }
 
 /* a row of LED pixels: the color preview */
-.csp-strip { display: inline-flex; gap: 2px; padding: 3px; border-radius: 3px; background: #05060a; box-shadow: inset 0 0 0 1px #ffffff0f; flex: none; }
+.csp-strip { display: inline-flex; gap: 2px; padding: 3px; border-radius: 3px; background: var(--strip-bg); box-shadow: inset 0 0 0 1px #ffffff0f; flex: none; }
 .csp-strip i { width: 8px; height: 8px; border-radius: 1px; background: var(--c); box-shadow: 0 0 6px color-mix(in srgb, var(--c) 55%, transparent); }
 
 .csp-chip {
@@ -37,7 +37,7 @@
 }
 .csp-check .icon { width: 12px; height: 12px; }
 .csp-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text); }
-.csp-chip[aria-pressed="true"] .csp-chip-sub { color: #9fb8dd; }
+.csp-chip[aria-pressed="true"] .csp-chip-sub { color: color-mix(in srgb, var(--accent-fg) 80%, var(--dim)); }
 .csp-chip[aria-pressed="true"] .csp-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .csp-chip:not([aria-pressed="true"]) .csp-strip { opacity: .55; filter: saturate(.7); }
 
@@ -46,7 +46,7 @@
 .csp-hint { color: var(--dim); font-size: var(--fs-sm); }
 
 /* teams */
-.csp-mine { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s3) var(--s4) var(--s4); border: 1px solid var(--line); border-radius: var(--r-lg); background: linear-gradient(180deg, #151a24, var(--bg-raised)); }
+.csp-mine { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s3) var(--s4) var(--s4); border: 1px solid var(--line); border-radius: var(--r-lg); background: linear-gradient(180deg, var(--card-top), var(--bg-raised)); }
 .csp-mine .csp-ghead { border-bottom: 0; padding-bottom: 0; }
 .csp-mine-list { display: flex; flex-wrap: wrap; gap: var(--s2); min-height: 36px; align-items: center; }
 .csp-team-pill {
@@ -79,7 +79,7 @@
 .csp-team:focus-visible { box-shadow: var(--focus); }
 .csp-team[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text); }
 /* team colors as a little "jersey": vertical stripes of LED pixels */
-.csp-jersey { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 44px; gap: 2px; padding: 3px; border-radius: 4px; background: #05060a; box-shadow: inset 0 0 0 1px #ffffff0f; flex: none; }
+.csp-jersey { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 44px; gap: 2px; padding: 3px; border-radius: 4px; background: var(--strip-bg); box-shadow: inset 0 0 0 1px #ffffff0f; flex: none; }
 .csp-jersey i { height: 24px; border-radius: 1px; background: var(--c); box-shadow: 0 0 6px color-mix(in srgb, var(--c) 50%, transparent); }
 .csp-team-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.3; }
 .csp-team-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -89,10 +89,10 @@
 
 /* ============================== setup wizard ============================== */
 body.setup { min-height: 100dvh; display: flex; flex-direction: column; background:
-  radial-gradient(900px 420px at 50% -120px, #18233a 0%, transparent 70%), var(--bg); }
-.setup-head { position: sticky; top: 0; z-index: 30; padding-top: var(--sat); background: #0c0e13e6; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  radial-gradient(900px 420px at 50% -120px, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 70%), var(--bg); }
+.setup-head { position: sticky; top: 0; z-index: 30; padding-top: var(--sat); background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
 .setup-head::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, #ff303055 12%, #ff9a1a55 24%, #ffe14a55 36%, #2bff6a55 50%, #2bd4ff55 64%, #4d6bff55 76%, #c04dff55 88%, transparent 100%); }
+  background: linear-gradient(90deg, var(--rainbow)); }
 .setup-head-inner { height: var(--header-h); max-width: 1040px; margin: 0 auto; padding: 0 var(--gutter); display: flex; align-items: center; gap: var(--s3); }
 .setup-head .brand-tag { color: var(--dim); }
 .setup-main { flex: 1; width: 100%; max-width: 1040px; margin: 0 auto; padding: var(--s5) var(--gutter) var(--s6); display: flex; flex-direction: column; gap: var(--s5); }
@@ -108,7 +108,7 @@ body.setup { min-height: 100dvh; display: flex; flex-direction: column; backgrou
 .setup-step .lbl b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .setup-step[data-state=done] .bar { background: color-mix(in srgb, var(--accent) 55%, var(--panel-3)); }
 .setup-step[data-state=done] .lbl { color: var(--dim); }
-.setup-step[data-state=current] .bar { background: var(--accent); box-shadow: 0 0 10px #6aa8ff88; }
+.setup-step[data-state=current] .bar { background: var(--accent); box-shadow: 0 0 10px var(--accent-line); }
 .setup-step[data-state=current] .lbl { color: var(--text); }
 .setup-progress-sm { display: none; }
 
@@ -125,7 +125,7 @@ body.setup { min-height: 100dvh; display: flex; flex-direction: column; backgrou
 .setup-foot {
   position: sticky; bottom: 0; z-index: 20; display: flex; align-items: center; gap: var(--s2);
   padding: var(--s3) var(--s6) calc(var(--s3) + var(--sab)); border-top: 1px solid var(--line);
-  background: #11141bf2; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-radius: 0 0 var(--r-lg) var(--r-lg);
+  background: color-mix(in srgb, var(--chrome-bg) 95%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
 .setup-foot .saved { font-size: var(--fs-xs); color: var(--faint); display: inline-flex; align-items: center; gap: 6px; }
 .setup-foot .saved .status-dot { width: 6px; height: 6px; }
@@ -140,7 +140,7 @@ body.setup { min-height: 100dvh; display: flex; flex-direction: column; backgrou
 @media (prefers-reduced-motion: reduce) { .hero-led { animation: none; } }
 .setup-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s3); }
 .setup-list li { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: var(--s3); align-items: center; }
-.setup-list .ic { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r); background: var(--accent-soft); color: var(--accent); border: 1px solid #6aa8ff33; }
+.setup-list .ic { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r); background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line); }
 .setup-list b { display: block; font-weight: 600; }
 .setup-list span { color: var(--dim); font-size: var(--fs-sm); }
 
@@ -182,7 +182,7 @@ body.setup { min-height: 100dvh; display: flex; flex-direction: column; backgrou
   .setup-progress-sm .pips { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
   .setup-progress-sm .pips i { height: 4px; border-radius: 1px; background: var(--panel-3); }
   .setup-progress-sm .pips i.done { background: color-mix(in srgb, var(--accent) 55%, var(--panel-3)); }
-  .setup-progress-sm .pips i.cur { background: var(--accent); box-shadow: 0 0 8px #6aa8ff88; }
+  .setup-progress-sm .pips i.cur { background: var(--accent); box-shadow: 0 0 8px var(--accent-line); }
   .setup-card { border-radius: 0; border-left: 0; border-right: 0; flex: 1; }
   .setup-body { padding: var(--s4) var(--gutter) var(--s5); gap: var(--s4); }
   .setup-title h1 { font-size: var(--fs-xl); }
@@ -197,7 +197,7 @@ body.setup { min-height: 100dvh; display: flex; flex-direction: column; backgrou
 
 /* dashboard: the one-time "choose your holidays and teams" banner */
 .setup-banner { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s3) var(--s3) var(--s4); margin-bottom: var(--s4); border-color: var(--accent-line);
-  background: linear-gradient(90deg, #1a2740, var(--panel) 70%); }
+  background: linear-gradient(90deg, var(--accent-soft), var(--panel) 70%); }
 .setup-banner-art { flex: none; }
 .setup-banner-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .setup-banner-text b { font-weight: 600; }
