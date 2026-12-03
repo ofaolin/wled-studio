@@ -325,18 +325,18 @@ test("phone: wireframe, trace with taps, add", async ({ newPage }) => {
   await saved(page);
 });
 
-test("dashboard house view draws the wireframe", async ({ page }) => {
+test("dashboard layout view draws the wireframe", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await expect(page.locator("#house canvas")).toBeVisible({ timeout: 15000 });
-  await page.locator("#house").scrollIntoViewIfNeeded();
+  await expect(page.locator("#layoutView canvas")).toBeVisible({ timeout: 15000 });
+  await page.locator("#layoutView").scrollIntoViewIfNeeded();
   await page.waitForTimeout(800);
-  // the wireframe's pixels: accent-blue lines somewhere on the house canvas
+  // the wireframe's pixels: accent-blue lines somewhere on the layout view canvas
   const blue = await E(page, () => {
-    const c = document.querySelector("#house canvas"), x = c.getContext("2d"), d = x.getImageData(0, 0, c.width, c.height).data;
-    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 2] > 150 && d[i + 2] > d[i] + 60 && d[i + 3] > 0) n++;
+    const c = document.querySelector("#layoutView canvas"), x = c.getContext("2d"), d = x.getImageData(0, 0, c.width, c.height).data;
+    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 2] > 70 && d[i + 2] > d[i] + 30 && d[i + 3] > 0) n++;   // opaque blueprint canvas: lines blend with the background (the grid stays below these)
     return n;
   });
   expect(blue).toBeGreaterThan(200);
-  await page.locator("#house").screenshot({ path: path.join(SHOTS, "layout-photo-dashboard-house.png") });
+  await page.locator("#layoutView").screenshot({ path: path.join(SHOTS, "layout-photo-dashboard-layout-view.png") });
 });

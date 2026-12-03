@@ -7,7 +7,7 @@ import { subscribe } from "./sse.js";
 import { icon, esc, h, toast, fmt, withBusy, debounce, sliderFill, rafThrottle } from "./ui.js";
 import { drawStrip } from "./live.js";
 import { watchLive } from "./live-hub.js";
-import { createHouseView } from "./house-view.js";
+import { createLayoutView } from "./layout-view.js";
 import { presetList, cachedPresets } from "./presets.js";
 import { triggerText, actionText, actionIcon, triggerIcon } from "./schedule-util.js";
 import { openControllerDialog } from "./controller-dialog.js";
@@ -23,7 +23,7 @@ const addBtn = h("button", { class: "btn btn-primary", type: "button" }); addBtn
 setPageActions([allOn, allOff, addBtn]);
 
 main.insertAdjacentHTML("beforeend", `
-  <section class="house" id="house" hidden></section>
+  <section class="lv" id="layoutView" hidden></section>
   <div class="dash">
     <section class="dash-main" aria-labelledby="ctl-h">
       <h2 id="ctl-h" class="sr-only">Controllers</h2>
@@ -51,7 +51,7 @@ let controllers = [], statuses = {}, schedules = [], loaded = false;
 let devices = [], devStatus = {}, settings = null, colorSetList = [];
 const cards = new Map();          // id → card api
 const devCards = new Map();       // device id → card api
-const house = createHouseView(main.querySelector("#house"), { controllers: () => controllers, status: id => statuses[id] });
+const layoutView = createLayoutView(main.querySelector("#layoutView"), { controllers: () => controllers, status: id => statuses[id] });
 
 /* ---------------------------------------------------------- data */
 async function loadAll() {
@@ -121,7 +121,7 @@ function setupBanner(st) {
     el.remove();
     try { await api.settings.put({ onboarded: true, setupStep: null }); } catch (e) { toast("Couldn't save: " + e.message, { kind: "error" }); }
   };
-  main.querySelector("#house").before(el);
+  main.querySelector("#layoutView").before(el);
 }
 
 /* --------------------------------------------------------- cards */
@@ -158,7 +158,7 @@ function renderCards() {
     card.setStatus(statuses[c.id]);
     if (cardsEl.children[i] !== card.el) cardsEl.insertBefore(card.el, cardsEl.children[i] || null);
   });
-  house.refresh();
+  layoutView.refresh();
 }
 // as many placeholders as there were controllers last time (1–6), never left behind (renderCards / the error replace them)
 const SK_KEY = "wledStudio:dashCount";
@@ -204,7 +204,7 @@ function makeCard(ctl) {
   const q = s => el.querySelector(s);
   const sw = q(".switch"), bri = q(".slider"), out = q("output"), cv = q("canvas"), note = q(".ctl-strip-note");
   const paint = rafThrottle(() => drawStrip(cv, frame));
-  // shared with the house view: one websocket per controller (live-hub.js)
+  // shared with the layout view: one websocket per controller (live-hub.js)
   const link = watchLive(ctl.id, {
     onFrame: f => { if (link.wanted) { frame = f; paint(); } },
     onState: s => { if (!pending) { st = { ...(st || {}), state: { ...(st?.state || {}), on: s.on, bri: s.bri, ps: s.ps, pl: s.pl } }; render(); } },
@@ -412,7 +412,7 @@ async function powerAll(on, btn) {
     const bad = res.map((r, i) => r.status === "rejected" ? controllers[i].name : null).filter(Boolean)
       .concat(dres.map((ok, i) => ok === false ? devs[i].device.name : null).filter(Boolean));
     res.forEach((r, i) => { if (r.status === "fulfilled" && r.value?.id) { statuses[r.value.id] = r.value; cards.get(r.value.id)?.setStatus(r.value); } });
-    house.refresh();
+    layoutView.refresh();
     const what = !devs.length ? "All controllers" : !controllers.length ? "All devices" : "Everything";
     if (bad.length) toast(`Couldn't turn ${on ? "on" : "off"}: ${bad.join(", ")}`, { kind: "error" });
     else toast(`${what} ${on ? "on" : "off"}`, { kind: "success" });
@@ -423,7 +423,7 @@ allOff.onclick = () => powerAll(false, allOff);
 addBtn.onclick = () => openControllerDialog({ onSaved: () => loadAll() });
 
 /* ---------------------------------------------------- live updates */
-subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); house.refresh(); });
+subscribe("status", s => { if (!s?.id) return; statuses[s.id] = s; cards.get(s.id)?.setStatus(s); layoutView.refresh(); });
 subscribe("controllers", d => { controllers = (Array.isArray(d) ? d : d?.controllers || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); if (loaded) renderCards(); });
 subscribe("device", s => { if (!s?.id) return; devStatus[s.id] = s; devCards.get(s.id)?.setStatus(s); });
 subscribe("devices", async d => {

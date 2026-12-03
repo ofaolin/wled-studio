@@ -394,11 +394,24 @@ export function layoutBounds(layout, geom = computeGeometry(layout), { includeBa
   for (const r of layout.runs) {
     for (const p of r.points) add(p[0], p[1]);
     if (r.shape === "matrix" && r.matrix) { add(r.matrix.x, r.matrix.y); add(r.matrix.x + r.matrix.w, r.matrix.y + r.matrix.h); }
+    if (r.outline) for (const p of r.outline) add(p[0], p[1]);
   }
-  const b = layout.background;
-  if (includeBackground && b) { add(b.x, b.y); add(b.x + b.w, b.y + b.h); }
+  if (includeBackground) for (const b of layoutBackgrounds(layout)) for (const [x, y] of backgroundCorners(b)) add(x, y);
   if (x0 === Infinity) return { x: 0, y: 0, w: layout.canvas?.w || DEFAULT_CANVAS.w, h: layout.canvas?.h || DEFAULT_CANVAS.h, empty: true };
   return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0), empty: false };
+}
+
+/** Every background of a layout: `background` plus (composed views) `backgrounds`. */
+export function layoutBackgrounds(layout) {
+  const out = [];
+  if (layout?.background) out.push(layout.background);
+  if (Array.isArray(layout?.backgrounds)) for (const b of layout.backgrounds) if (b) out.push(b);
+  return out;
+}
+/** A background's corners in layout units (`rotation`: degrees around its top-left corner, composed views). */
+export function backgroundCorners(b) {
+  const t = ((b.rotation || 0) * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  return [[0, 0], [b.w, 0], [b.w, b.h], [0, b.h]].map(([u, v]) => [b.x + u * c - v * s, b.y + u * s + v * c]);
 }
 
 /** Nearest bulb within `maxDist` (world units, also accepts its own radius). -1 if none. */

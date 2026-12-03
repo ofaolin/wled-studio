@@ -16,6 +16,7 @@ import { Scheduler, validateSchedule } from "./scheduler.js";
 import { EventLog } from "./eventlog.js";
 import { SseHub } from "./sse.js";
 import { Layouts, MAX_LAYOUT_BYTES } from "./layouts.js";
+import { Views, MAX_VIEW_BYTES } from "./views.js";
 import { createStatic } from "./static.js";
 import { discover as mdnsDiscover } from "./mdns.js";
 
@@ -87,6 +88,7 @@ export function createApp(opts = {}) {
     settings: new JsonFile(file("settings.json"), { location: null, ha: null }, { log }).load(),
     layouts: new JsonFile(file("layouts.json"), { layouts: [] }, { log }).load(),
     devices: new JsonFile(file("devices.json"), { devices: [] }, { log }).load(),
+    views: new JsonFile(file("views.json"), { views: [] }, { log }).load(),
   };
   for (const [k, s] of Object.entries(stores)) {
     const key = k === "settings" ? null : k;
@@ -122,6 +124,7 @@ export function createApp(opts = {}) {
     pollMs: o.pollMs, activePollMs: o.activePollMs, haPollMs: o.haPollMs, bootPollMs: o.bootPollMs,
   });
   const layouts = new Layouts({ store: stores.layouts, emit });
+  const views = new Views({ store: stores.views, emit, layoutExists: id => stores.layouts.get().layouts.some(l => l.id === id) });
   devices = new Devices({ store: stores.devices, live, ha: () => haClient, emit, log, activity: e => events.add(e) });
 
   // ---------- schedules ----------
@@ -503,7 +506,28 @@ export function createApp(opts = {}) {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
           return ok(await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
         }
-        if (m === "DELETE") { await layouts.remove(b); return ok({ ok: true }); }
+        if (m === "DELETE") {
+          await layouts.remove(b);
+          await views.removeLayout(b).catch(e => log.warn(`views: could not remove layout ${b}: ${e.message}`));
+          return ok({ ok: true });
+        }
+        return notAllowed();
+      }
+    }
+
+    if (a === "views") {
+      if (seg.length === 1) {
+        if (m === "GET") return ok({ views: views.list() });
+        return notAllowed();
+      }
+      if (seg.length === 2) {
+        if (m === "GET") return ok(views.get(b));
+        if (m === "PUT") {
+          const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
+          const inm = String(req.headers["if-none-match"] || "").trim() === "*";
+          return ok(await views.put(b, await readJson(req, MAX_VIEW_BYTES), { ifMatch: im && im !== "*" ? im : null, ifNoneMatch: inm }));
+        }
+        if (m === "DELETE") { await views.remove(b); return ok({ ok: true }); }
         return notAllowed();
       }
     }
@@ -577,7 +601,7 @@ export function createApp(opts = {}) {
 
   let closing = null;
   const app = {
-    server, stores, controllers, devices, live, scheduler, sse, events, layouts, version, seeding, options: o,
+    server, stores, controllers, devices, live, scheduler, sse, events, layouts, views, version, seeding, options: o,
     get ha() { return haClient; },
     async listen(port = 8080, host) {
       await seeding;

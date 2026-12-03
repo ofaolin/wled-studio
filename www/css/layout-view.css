@@ -1,0 +1,74 @@
+/* Dashboard Layout view: every layout on one blueprint canvas (js/layout-view.js).
+   The canvas itself is drawn by LayoutView from the --canvas-* tokens. */
+.lv { margin-bottom: var(--s5); overflow: visible; position: relative; }
+.lv-head { padding-top: var(--s2); min-height: 44px; gap: var(--s2); flex-wrap: wrap; row-gap: 4px; }
+.lv-sub { color: var(--dim); font-size: var(--fs-sm); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-sub.is-dirty { color: var(--warn); }
+.lv-actions { display: inline-flex; align-items: center; gap: var(--s1); flex: none; }
+
+.lv-stage {
+  position: relative; height: clamp(220px, 34vw, 420px); margin: var(--s2) var(--s4) 0;
+  border-radius: var(--r); border: 1px solid var(--line); overflow: hidden;
+  background: var(--canvas-bg, #0c0e13);
+}
+.lv-editing .lv-stage { height: clamp(340px, 58vh, 680px); border-color: var(--canvas-select, var(--accent)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--canvas-select, #6aa8ff) 35%, transparent); }
+.lv-canvas { position: absolute; inset: 0; }
+.lv-stage, .lv-tools { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+.lv-hint { position: absolute; pointer-events: none; font-size: var(--fs-xs); color: var(--canvas-label-fg, #b4bac6); }
+.lv-hint-tip { left: 10px; bottom: 8px; right: 10px; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-hint-empty {
+  inset: 0; display: flex; flex-direction: column; gap: var(--s2); align-items: center; justify-content: center;
+  font-size: var(--fs-sm); text-align: center; padding: var(--s4); pointer-events: auto;
+}
+.lv-hint-empty span { opacity: .8; }
+
+.lv-tools {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3);
+  margin: var(--s2) var(--s4) 0; padding: 6px var(--s2);
+  border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2, #1c212b);
+}
+.lv-tools[hidden] { display: none; }
+.lv-tgroup { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.lv-tgroup + .lv-tgroup:not(.lv-zoom) { padding-left: var(--s3); border-left: 1px solid var(--line); }
+.lv-sel { gap: 4px; }
+.lv-sel-name { max-width: 160px; font-size: var(--fs-sm); font-weight: 600; color: var(--text); margin-right: 4px; }
+.lv-sel-hint { font-size: var(--fs-sm); color: var(--dim); }
+.lv-tb[aria-pressed="false"] { color: var(--dim); }
+.lv-danger:hover:not(:disabled) { color: var(--bad); }
+.lv-add-wrap { position: relative; }
+.lv-menu { left: 0; top: calc(100% + 6px); }
+.lv-banner { margin: var(--s2) var(--s4) 0; }
+.lv-banner[hidden] { display: none; }
+
+.lv-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: var(--s3) var(--s4) var(--s4); font-size: var(--fs-sm); min-height: 22px; }
+.lv .hl-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.lv .hl-item b { font-weight: 600; max-width: 140px; }
+.lv .hl-item .mini-dot { margin: 0; }
+.lv .hl-item .btn { margin-left: 2px; }
+.lv .hl-state { color: var(--dim); }
+.lv .hl-state[data-state=online] { color: var(--good); }
+.lv .hl-state[data-state=offline], .lv .hl-state[data-state=error] { color: var(--bad); }
+.lv .hl-state[data-state=warn], .lv .hl-state[data-state=booting] { color: var(--warn); }
+.lv-more { margin-left: auto; }
+
+@media (max-width: 900px) {
+  .lv-tb-label { display: none; }
+}
+@media (max-width: 560px) {
+  .lv-head .px-label { flex: none; }
+  .lv-head .spacer { flex: 1; }
+  .lv-sub { display: none; }
+  .lv-editing .lv-sub { display: none; }
+  .lv-stage { margin: var(--s2) var(--s3) 0; }
+  .lv-editing .lv-stage { height: 56vh; }
+  .lv-tools { margin: var(--s2) var(--s3) 0; gap: 6px; padding: 4px 6px; }
+  .lv-tgroup + .lv-tgroup:not(.lv-zoom) { padding-left: 6px; }
+  .lv-sel { order: 5; width: 100%; border-left: 0 !important; padding-left: 0 !important; border-top: 1px solid var(--line); padding-top: 4px; }
+  .lv-sel-name { flex: 1; max-width: none; }
+  .lv-banner { margin: var(--s2) var(--s3) 0; }
+  .lv-legend { padding: var(--s3); gap: 6px 14px; }
+  .lv-hint-tip { display: none; }
+  .lv-open span { display: none; }
+  .lv-zoom .icon-btn { display: none; }      /* pinch zooms; Fit stays */
+}

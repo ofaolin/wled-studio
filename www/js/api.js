@@ -125,6 +125,16 @@ export const api = {
     create: layout => post("/api/layouts", layout),
     remove: id => del(`/api/layouts/${enc(id)}`),
   },
+
+  /** Views: layouts placed together (the dashboard's Layout view) */
+  views: {
+    list: async () => ({ views: arr(await get("/api/views"), "views") }),
+    get: id => get(`/api/views/${enc(id)}`),
+    /** base: the updatedAt this edit started from (409 if it moved on); null: create only; "*": overwrite */
+    put: (id, view, base) => put(`/api/views/${enc(id)}`, view, {
+      headers: base === "*" ? {} : base ? { "If-Match": `"${base}"` } : { "If-None-Match": "*" },
+    }),
+  },
 };
 
 /** WLED's own API through the server's controller proxy: /c/:id/... */

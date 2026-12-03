@@ -2,7 +2,7 @@
 //
 // WLED streams its live view to one client at a time, so a page must never
 // open two sockets to the same controller (the dashboard's card strip and the
-// house view both show the same frames).
+// layout view both show the same frames).
 //
 //   import { watchLive } from "./live-hub.js";
 //   const w = watchLive(controllerId, { onFrame(rgb), onState(state, info), onMode(mode) });

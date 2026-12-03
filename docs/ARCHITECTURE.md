@@ -103,6 +103,9 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
 
 // layouts.json
 { layouts: [ Layout ] }
+
+// views.json   (the dashboard's Layout view: layouts placed together; see "Views" below)
+{ views: [ View ] }
 ```
 
 ### Layout
@@ -155,7 +158,47 @@ on import and when detail / line color change, and its **Trace roofline** tool
 (T) turns roof edges found on `src` into path runs. Pure helpers: `www/js/layout/model.js`; reusable renderer
 for other pages: `www/js/layout/view.js` (`new LayoutView(el)`, `setLayout`,
 `setFrame(controllerId, rgb, ledCount)`, `setMode("live"|"preview"|"off")`, `fit`,
-`destroy`); frame sources: `www/js/layout/sources.js` (`LiveSource`, `PreviewSource`).
+`destroy`; draws `background` and `backgrounds[]`; options `blueprint` (drafting
+grid) and `itemLabels` (names under boxes) are used by the Layout view; colors
+come from the theme's `--canvas-*` tokens, re-read on the document's
+`themechange` event); frame sources: `www/js/layout/sources.js` (`LiveSource`, `PreviewSource`).
+
+### Views (the dashboard's Layout view)
+
+A view places several layouts on one canvas. The dashboard uses the view
+`"main"`; the model and API take any id (max 20 views), so more views (and a
+view picker) can come later.
+
+```js
+{
+  id: "main", name: "Layout view", updatedAt,   // updatedAt = version (If-Match)
+  items: [{                                     // max 200; each layout at most once
+    layoutId: "l_3f9a1c",
+    x, y,                                       // where the layout's origin (0, 0) lands
+    scale: 1,                                   // 0.001..1000, uniform
+    rotation: 0,                                // degrees around the layout's origin, stored 0..360
+    z: 0,                                       // stacking order: dense 0..n-1, higher = on top
+    showBackground: true                        // draw the layout's photo / wireframe
+  }],
+  canvas?: { w, h }                             // optional, kept as given
+}
+```
+
+Placement: `world = (x, y) + R(rotation) · (scale · p)` for every layout point
+`p` (the UI scales around the opposite corner and rotates around the box
+center by adjusting x/y). Items whose layout doesn't exist are dropped on
+save; deleting a layout removes it from every view (a new version of each,
+SSE `views`). No view saved yet: the dashboard shows every layout side by
+side (`defaultItems` in `www/js/layout/compose.js`) and writes nothing until
+the user saves.
+
+Rendering: `composeView(items, layoutsById)` (`www/js/layout/compose.js`)
+turns a view into ONE Layout for `LayoutView`: run points / bulbs transformed,
+matrix runs turned into explicit bulbs plus an `outline`, run ids prefixed
+`<layoutId>~`, bulb sizes scaled, and every shown background put in
+`layout.backgrounds[]` with a `rotation` (degrees around its top-left corner).
+Live frames are per controller, so a controller used by several layouts lights
+all of them (one websocket per controller, `live-hub.js`).
 
 ## Server HTTP API
 
@@ -192,6 +235,12 @@ GET    /api/layouts                        → { layouts: [{id, name, updatedAt,
 GET    /api/layouts/:id | PUT /api/layouts/:id (full Layout) | POST /api/layouts | DELETE /api/layouts/:id
                                     PUT takes If-Match: "<updatedAt the edit is based on>" → 409 { error, updatedAt }
                                     if it was saved elsewhere meanwhile (atomic; without the header: last write wins)
+                                    DELETE also removes the layout from every view
+GET    /api/views                          → { views: [View] }
+GET    /api/views/:id | PUT /api/views/:id (View: name?, items, canvas?) | DELETE /api/views/:id
+                                    PUT takes If-Match: "<updatedAt>" → 409 { error, updatedAt } if it moved on,
+                                    or If-None-Match: * → 409 if it already exists (first save of a derived view);
+                                    no header: last write wins. 400 on bad items (numbers, scale range, duplicates)
 
 GET    /api/events                         Server-Sent Events (see below)
 ```
@@ -211,7 +260,7 @@ every 30 s (outlet changes also arrive sooner through the live HA connection, se
 
 SSE events (`event: <name>\ndata: <json>`): `status` (one Status),
 `controllers` (full list after any change), `schedules`, `layouts`
-(`{id}` changed), `log` (one entry), `device` / `devices` (Home Assistant
+(`{id}` changed), `views` (`{id, updatedAt}` or `{id, deleted}`), `log` (one entry), `device` / `devices` (Home Assistant
 devices, see below), `hello` on connect, `ping` every 25 s.
 
 ### Controller proxy
@@ -503,6 +552,21 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   controllerId, mount (#studio-layout, hidden until used), onChange(fn) → unsub, colors(tSec?) →
   [[r,g,b]|null] per LED (gamma applied, as the build strip shows), live() → last live-view RGB
   bytes, onLive(fn) → unsub }`. The studio's JS is classic scripts in `www/js/studio/` (shared
+- **Layout view** (dashboard, `js/layout-view.js`, `css/layout-view.css`): the
+  view "main" drawn on a blueprint canvas (`LayoutView` with `blueprint`,
+  `itemLabels`: each layout's name under its bottom-left corner), live, fitted
+  to content, no handles. *Edit* makes it an editable canvas: select / drag to
+  move (snaps edges and centers to the other layouts, Alt: off), corner
+  handles scale around the opposite corner (aspect kept), the round handle
+  rotates around the center (Shift: 15° steps, otherwise sticks to 90°
+  multiples within 4°), bring forward / send backward, background on/off,
+  remove, *Add layout* (layouts not placed), wheel / pinch / drag on empty
+  space to pan and zoom, undo/redo (Ctrl+Z / Ctrl+Shift+Z) for the session,
+  arrows nudge, Delete removes. *Save* PUTs with If-Match (If-None-Match: * for
+  the first save); a 409, or a `views` event from another device while
+  editing, shows a banner (Load theirs / Keep mine) — never a silent
+  overwrite. *Cancel* drops the edit. `window.__layoutView` exposes state for
+  e2e.
   global scope, v1 code); `?host=` still runs it directly against a controller without the server.
 - Mobile first: works at 360 px wide, touch targets ≥ 40 px, no horizontal
   scroll, installable (manifest + icons), respects reduced motion.

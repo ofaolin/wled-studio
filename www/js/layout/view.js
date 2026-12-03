@@ -13,8 +13,9 @@
 //   dragPan      true   one-pointer drag pans (set false when the page handles pointer tools;
 //                       middle button, space+drag and two-finger gestures still pan)
 //   showPaths    true   draw each run's path / matrix outline faintly
-//   showBackground true draw layout.background: the photo, or its wireframe
-//                       (background.style "wireframe" + background.wire)
+//   showBackground true draw layout.background and layout.backgrounds[] (composed views;
+//                       each may have `rotation`, degrees around its top-left corner):
+//                       the photo, or its wireframe (style "wireframe" + wire)
 //   labels       false  LED index labels
 //   grid         0      grid size in layout units (0 = none)
 //   showCanvas   false  outline the layout's logical canvas
@@ -23,18 +24,45 @@
 //   onOverlay    null   (ctx, view) → draw on top; ctx is in CSS pixels (use view.toScreen)
 //   onGesture    null   () → called when a pan/pinch starts (editors cancel their drag)
 //   onViewChange null   (view) → after pan/zoom
-//   bg           "#0c0e13" canvas background (null = transparent)
+//   blueprint    false  draw a subtle drafting grid (minor + major lines, corner ticks, vignette)
+//                       behind everything, in the theme's --canvas-grid / --canvas-grid-major
+//   itemLabels   null   [{ text, corners: [[x, y], ...] }] — a name under the bottom-left corner of
+//                       each box (layout units; the label itself is never rotated)
+//   bg           undefined canvas background: undefined = the theme's --canvas-bg, null = transparent
+//
+// Colors come from CSS custom properties (read on start and on the document's
+// "themechange" event): --canvas-bg, --canvas-line, --canvas-frame,
+// --canvas-label-bg, --canvas-label-fg, --canvas-select. `view.theme` has the
+// current values for overlays.
 //   padding      28     fit-to-content padding in CSS px
 //   minScale .02, maxScale 40
-import { computeGeometry, layoutBounds, runPositions } from "./model.js";
+import { computeGeometry, layoutBounds, layoutBackgrounds, runPositions } from "./model.js";
 
 const DEFAULTS = {
   panZoom: true, dragPan: true, showPaths: true, showBackground: true, labels: false, grid: 0, showCanvas: false,
-  controllerColors: {}, designColor: null, onOverlay: null, onGesture: null, onViewChange: null,
-  bg: "#0c0e13", padding: 28, minScale: 0.02, maxScale: 40,
+  controllerColors: {}, designColor: null, blueprint: false, itemLabels: null, onOverlay: null, onGesture: null, onViewChange: null,
+  bg: undefined, padding: 28, minScale: 0.02, maxScale: 40,
 };
 const SPRITE = 32;                 // glow sprite size (px)
 const GLOW_RES = 0.5;              // glow layer resolution (× CSS px)
+/** Theme tokens (CSS custom property → fallback: the dark look). */
+export const CANVAS_TOKENS = Object.freeze({
+  bg: ["--canvas-bg", "#0c0e13"], line: ["--canvas-line", "#2a303c"], frame: ["--canvas-frame", "#2a303c"],
+  labelBg: ["--canvas-label-bg", "#0b0e14d9"], labelFg: ["--canvas-label-fg", "#b4bac6"], select: ["--canvas-select", "#6aa8ff"],
+  grid: ["--canvas-grid", ""], gridMajor: ["--canvas-grid-major", ""],
+});
+/** Current canvas colors from CSS (`el` decides which theme scope applies). */
+export function readCanvasTheme(el = document.documentElement) {
+  let cs = null;
+  try { cs = getComputedStyle(el); } catch {}
+  const out = {};
+  for (const [k, [v, fb]] of Object.entries(CANVAS_TOKENS)) out[k] = (cs?.getPropertyValue(v) || "").trim() || fb;
+  // no grid tokens (older theme): a faint tint of the selection color
+  const sel = hexRgb(out.select.slice(0, 7)) || [106, 168, 255];
+  if (!out.grid) out.grid = `rgba(${sel.join(",")},0.07)`;
+  if (!out.gridMajor) out.gridMajor = `rgba(${sel.join(",")},0.15)`;
+  return out;
+}
 const hexRgb = h => { const m = /^#?([0-9a-f]{6})$/i.exec(h || ""); if (!m) return null; const v = parseInt(m[1], 16); return [v >> 16, (v >> 8) & 255, v & 255]; };
 
 export class LayoutView {
@@ -50,7 +78,8 @@ export class LayoutView {
       target.appendChild(this.canvas);
     }
     this.canvas.setAttribute("role", this.canvas.getAttribute("role") || "img");
-    this.ctx = this.canvas.getContext("2d", { alpha: this.opts.bg == null });
+    this.ctx = this.canvas.getContext("2d", { alpha: this.opts.bg === null });
+    this.theme = readCanvasTheme(this.el);
     this.layout = null; this.geom = null;
     this.mode = "off";
     this.frames = new Map();       // controllerId → { rgb, ledCount, at }
@@ -62,7 +91,7 @@ export class LayoutView {
     this._sprites = new Map();
     this._colorStr = new Map();
     this._imgs = new Map();        // image data URL → { img, ready } (photo and wireframe)
-    this._bgShown = null;          // last background image drawn (kept while the next one decodes)
+    this._bgShown = new Map();     // photo src → last image drawn for it (kept while the next one decodes)
     this._pointers = new Map(); this._pan = null; this._space = false;
     this._bind();
     this._resize();
@@ -74,10 +103,10 @@ export class LayoutView {
     this.layout = layout;
     this.geom = layout ? computeGeometry(layout) : null;
     this._runLabelStep = null;
-    const bg = layout?.background;
-    if (!bg) this._bgShown = null;
-    else { this._image(bg.src); if (bg.wire) this._image(bg.wire); }
-    this._pruneImages(bg);
+    const bgs = layout ? layoutBackgrounds(layout) : [];
+    for (const k of [...this._bgShown.keys()]) if (!bgs.some(b => b.src === k)) this._bgShown.delete(k);
+    for (const bg of bgs) { this._image(bg.src); if (bg.wire) this._image(bg.wire); }
+    this._pruneImages(bgs);
     this.canvas.setAttribute("aria-label", layout ? `${layout.name}: ${this.geom.n} lights` : "Layout");
     if (first || !this._fitted) this.fit();
     this._invalidateStatic();
@@ -95,6 +124,8 @@ export class LayoutView {
     this.invalidate();
   }
   setOptions(o) { Object.assign(this.opts, o); this._invalidateStatic(); }
+  /** Re-read the theme's canvas colors (also done on the document's "themechange" event). */
+  refreshTheme() { this.theme = readCanvasTheme(this.el); this._invalidateStatic(); }
   /** Scale + translate so the whole drawing (or the canvas, when empty) fits. */
   fit() {
     if (!this.w || !this.h) { this._fitted = false; return; }
@@ -133,7 +164,7 @@ export class LayoutView {
     for (const [t, ev, fn, o] of this._listeners) t.removeEventListener(ev, fn, o);
     this._ro?.disconnect(); this._io?.disconnect();
     if (this.canvas.parentElement === this.el && this.el !== this.canvas) this.canvas.remove();
-    this.frames.clear(); this._sprites.clear(); this._imgs.clear(); this._bgShown = null;
+    this.frames.clear(); this._sprites.clear(); this._imgs.clear(); this._bgShown.clear();
   }
 
   // ---------------- internals ----------------
@@ -152,19 +183,19 @@ export class LayoutView {
     return e;
   }
   /** Drop images the layout no longer uses (keeps a few: undo / switching back is instant). */
-  _pruneImages(bg) {
-    if (this._imgs.size <= 6) return;
-    const keep = new Set([bg?.src, bg?.wire].filter(Boolean));
-    for (const k of this._imgs.keys()) { if (this._imgs.size <= 4) break; if (!keep.has(k)) this._imgs.delete(k); }
+  _pruneImages(bgs) {
+    const keep = new Set(bgs.flatMap(b => [b.src, b.wire]).filter(Boolean));
+    if (this._imgs.size <= keep.size + 6) return;
+    for (const k of this._imgs.keys()) { if (this._imgs.size <= keep.size + 4) break; if (!keep.has(k)) this._imgs.delete(k); }
   }
   /** The background image to draw now: the wireframe or the photo; while it decodes, the previous one. */
   _bgImage(bg) {
     const want = bg.style === "wireframe" && bg.wire ? bg.wire : bg.src;
     const e = this._image(want);
-    if (e?.ready) return (this._bgShown = { img: e.img, photo: bg.src });
+    if (e?.ready) { const s = { img: e.img, photo: bg.src }; this._bgShown.set(bg.src, s); return s; }
     if (e?.failed && want !== bg.src) { const p = this._image(bg.src); if (p?.ready) return { img: p.img, photo: bg.src }; }
     // same photo (style / detail / color changing): keep the previous picture until the new one is ready
-    return this._bgShown?.photo === bg.src ? this._bgShown : null;
+    return this._bgShown.get(bg.src) || null;
   }
   _viewChanged() { this._invalidateStatic(); this.opts.onViewChange?.(this); }
   _invalidateStatic() { this._staticDirty = true; this.invalidate(); }
@@ -182,6 +213,7 @@ export class LayoutView {
       this._io.observe(this.canvas);
     }
     this._on(document, "visibilitychange", () => this._setVisible(!document.hidden));
+    this._on(document, "themechange", () => this.refreshTheme());
     const c = this.canvas;
     this._on(c, "wheel", e => this._wheel(e), { passive: false });
     this._on(c, "pointerdown", e => this._down(e));
@@ -301,22 +333,28 @@ export class LayoutView {
     const ctx = S.getContext("2d");
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, S.width, S.height);
-    if (this.opts.bg) { ctx.fillStyle = this.opts.bg; ctx.fillRect(0, 0, S.width, S.height); }
+    const bgFill = this.opts.bg === undefined ? this.theme.bg : this.opts.bg;
+    if (bgFill) { ctx.fillStyle = bgFill; ctx.fillRect(0, 0, S.width, S.height); }
+    if (this.opts.blueprint) this._drawBlueprint(ctx);
     const L = this.layout;
     if (!L) return;
     const s = this.scale;
     ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * this.tx, dpr * this.ty);
     if (this.opts.showCanvas) {
-      ctx.fillStyle = "#10131a"; ctx.fillRect(0, 0, L.canvas.w, L.canvas.h);
+      ctx.fillStyle = this.theme.line; ctx.globalAlpha = 0.25; ctx.fillRect(0, 0, L.canvas.w, L.canvas.h); ctx.globalAlpha = 1;
     }
-    const bg = L.background;
-    const shown = bg && this.opts.showBackground ? this._bgImage(bg) : null;
-    if (shown) {
-      ctx.globalAlpha = bg.opacity; ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(shown.img, bg.x, bg.y, bg.w, bg.h); ctx.globalAlpha = 1;
+    if (this.opts.showBackground) for (const bg of layoutBackgrounds(L)) {
+      const shown = this._bgImage(bg);
+      if (!shown) continue;
+      ctx.globalAlpha = bg.opacity ?? 1; ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      if (bg.rotation) {
+        ctx.save(); ctx.translate(bg.x, bg.y); ctx.rotate((bg.rotation * Math.PI) / 180);
+        ctx.drawImage(shown.img, 0, 0, bg.w, bg.h); ctx.restore();
+      } else ctx.drawImage(shown.img, bg.x, bg.y, bg.w, bg.h);
+      ctx.globalAlpha = 1;
     }
     if (this.opts.grid > 0) this._drawGrid(ctx);
-    if (this.opts.showCanvas) { ctx.strokeStyle = "#2a303c"; ctx.lineWidth = 1 / s; ctx.strokeRect(0, 0, L.canvas.w, L.canvas.h); }
+    if (this.opts.showCanvas) { ctx.strokeStyle = this.theme.frame; ctx.lineWidth = 1 / s; ctx.strokeRect(0, 0, L.canvas.w, L.canvas.h); }
     if (this.opts.showPaths) {
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       for (const r of L.runs) {
@@ -325,6 +363,10 @@ export class LayoutView {
         ctx.lineWidth = Math.max(1 / s, Math.min(r.bulbSize * 0.22, 3 / s));
         if (r.shape === "matrix" && r.matrix) {
           const m = r.matrix; ctx.strokeRect(m.x, m.y, m.w, m.h);
+        } else if (r.outline?.length > 1) {
+          ctx.beginPath(); ctx.moveTo(r.outline[0][0], r.outline[0][1]);
+          for (let i = 1; i < r.outline.length; i++) ctx.lineTo(r.outline[i][0], r.outline[i][1]);
+          ctx.closePath(); ctx.stroke();
         } else if (!r.bulbs && r.points.length > 1) {
           ctx.beginPath(); ctx.moveTo(r.points[0][0], r.points[0][1]);
           for (let i = 1; i < r.points.length; i++) ctx.lineTo(r.points[i][0], r.points[i][1]);
@@ -335,12 +377,74 @@ export class LayoutView {
       ctx.globalAlpha = 1;
     }
   }
+  /** Drafting-paper grid in screen space (crisp 1 px lines), spacing stepping 1-2-5 with zoom. */
+  _drawBlueprint(ctx) {
+    const dpr = this.dpr, W = this.canvas.width, H = this.canvas.height, s = this.scale;
+    let minor = 1;
+    for (const m of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 1e4, 2e4, 5e4, 1e5]) { minor = m; if (m * s >= 14) break; }
+    const major = minor * 5;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const lines = (step, color, skip) => {
+      ctx.beginPath();
+      const k0 = Math.floor(-this.tx / s / step), k1 = Math.ceil((this.w - this.tx) / s / step);
+      for (let k = k0; k <= k1; k++) {
+        if (skip && (k * step) % skip === 0) continue;
+        const x = Math.round((k * step * s + this.tx) * dpr) + 0.5;
+        ctx.moveTo(x, 0); ctx.lineTo(x, H);
+      }
+      const j0 = Math.floor(-this.ty / s / step), j1 = Math.ceil((this.h - this.ty) / s / step);
+      for (let j = j0; j <= j1; j++) {
+        if (skip && (j * step) % skip === 0) continue;
+        const y = Math.round((j * step * s + this.ty) * dpr) + 0.5;
+        ctx.moveTo(0, y); ctx.lineTo(W, y);
+      }
+      ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke();
+    };
+    lines(minor, this.theme.grid, major);
+    lines(major, this.theme.gridMajor, 0);
+    // corner ticks, like a drawing sheet's crop marks
+    const m = Math.round(8 * dpr), t = Math.round(14 * dpr);
+    ctx.beginPath();
+    for (const [x, y, dx, dy] of [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]]) {
+      ctx.moveTo(x + dx * t, y + 0.5 * dy); ctx.lineTo(x, y + 0.5 * dy); ctx.lineTo(x, y + dy * t);
+    }
+    ctx.strokeStyle = this.theme.gridMajor; ctx.lineWidth = Math.max(1, dpr); ctx.stroke();
+    // a soft vignette keeps the eye in the middle (and the edges calm)
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+    g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,0.28)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  /** Names under each placed item's bottom-left corner (screen-aligned, never rotated). */
+  _drawItemLabels(ctx) {
+    const items = this.opts.itemLabels;
+    if (!items?.length) return;
+    ctx.font = "600 10px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "1px";
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    for (const it of items) {
+      if (!it?.text || !it.corners?.length) continue;
+      // under the box's bottom-left corner as seen on screen (rotated boxes: the lowest-left
+      // one), below the box's lowest point so it never sits on the bulbs
+      let x = 0, y = -Infinity, best = -Infinity;
+      for (const [cx, cy] of it.corners) { const [sx, sy] = this.toScreen(cx, cy); y = Math.max(y, sy); if (sy - sx > best) { best = sy - sx; x = sx; } }
+      if (!Number.isFinite(x)) continue;
+      const text = String(it.text).toUpperCase(), tw = ctx.measureText(text).width;
+      x = Math.round(Math.max(6, Math.min(this.w - tw - 12, x)));
+      y = Math.round(Math.max(4, Math.min(this.h - 16, y + 8)));
+      ctx.globalAlpha = 0.6; ctx.fillStyle = this.theme.select;
+      ctx.fillRect(x, y - 3, 1, 13); ctx.fillRect(x, y + 9, 7, 1);
+      ctx.globalAlpha = 0.85; ctx.fillStyle = this.theme.labelFg;
+      ctx.fillText(text, x + 6, y);
+      ctx.globalAlpha = 1;
+    }
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+  }
   _drawGrid(ctx) {
     const g = this.opts.grid, s = this.scale;
     let step = g; while (step * s < 8) step *= 2;
     const x0 = Math.floor(-this.tx / s / step) * step, y0 = Math.floor(-this.ty / s / step) * step;
     const x1 = (this.w - this.tx) / s, y1 = (this.h - this.ty) / s;
-    ctx.fillStyle = "#ffffff"; ctx.globalAlpha = 0.09;
+    ctx.fillStyle = this.theme.line; ctx.globalAlpha = 0.8;
     const d = 1.2 / s;
     // dotted grid (pixel-ish), major dots every 5 steps
     for (let x = x0; x <= x1; x += step) for (let y = y0; y <= y1; y += step) {
@@ -365,6 +469,7 @@ export class LayoutView {
     if (g && g.n) this._drawBulbs(ctx, g, dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (this.opts.labels && g) this._drawLabels(ctx, g);
+    if (this.opts.itemLabels) this._drawItemLabels(ctx);
     if (this.opts.onOverlay) { try { this.opts.onOverlay(ctx, this); } catch (err) { console.warn("overlay", err); } }
     const ms = performance.now() - t0;
     this.stats.drawMs = ms; this.stats.frames++;
@@ -476,8 +581,8 @@ export class LayoutView {
         if (sx < -20 || sy < -20 || sx > this.w + 20 || sy > this.h + 20) continue;
         const off = Math.max(4, r.bulbSize * s * 0.5) + 3;
         const t = String(led), w = t.length * 6.2 + 6;
-        ctx.fillStyle = "#0b0e14d9"; ctx.fillRect(sx - w / 2, sy - off - 13, w, 13);
-        ctx.fillStyle = k === 0 ? "#8bbcff" : "#b4bac6"; ctx.fillText(t, sx, sy - off - 1);
+        ctx.fillStyle = this.theme.labelBg; ctx.fillRect(sx - w / 2, sy - off - 13, w, 13);
+        ctx.fillStyle = k === 0 ? this.theme.select : this.theme.labelFg; ctx.fillText(t, sx, sy - off - 1);
       }
     }
   }

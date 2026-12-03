@@ -13,7 +13,7 @@ at 360 px wide.
 
 *(to be added)*
 
-- Dashboard with the House view (every controller live on the layout)
+- Dashboard with the Layout view (all your layouts on one canvas, every controller live; arrange and save it)
 - Studio: layers, effect editor, the build on the drawn shape
 - Layout designer (drawing a roofline over a photo, sections)
 - Schedules with the 7-day timeline
@@ -99,8 +99,11 @@ outlet just get WLED's own on/off.
 ## Using it
 
 - **Dashboard** — a card per controller: status, outlet, power, brightness, a live mini strip and quick
-  scenes, plus *All on* / *All off*, what's coming up and recent activity. If you've drawn a layout, the
-  **House view** at the top shows every controller in it live (pick the layout if you have several).
+  scenes, plus *All on* / *All off*, what's coming up and recent activity. If you've drawn layouts, the
+  **Layout view** at the top shows them together on one blueprint canvas with every controller live. *Edit*
+  turns it into a canvas you arrange: drag layouts to move them, drag a corner to resize, the round handle to
+  rotate (Shift snaps to 15°), change the stacking order, hide a layout's background, add or remove layouts,
+  undo; *Save* keeps the arrangement on the server for every device (works with touch: drag, pinch to zoom).
 - **Studio** (per controller, *Open studio*) — the scene builder: layers are WLED segments (up to 32), each with
   its effect, colors and palette; *Build a pattern…* lays a list of colors along the strip; *Custom effect…*
   makes frame-by-frame animations WLED doesn't have; **Scenes** and **Playlists** are ordinary WLED presets (they
@@ -128,7 +131,7 @@ no idle connections and timeouts on requests that hang; offline controllers fail
 page. It polls each controller's status every 10 s and pushes changes to every open page over Server-Sent Events.
 
 WLED sends its live view to one device at a time: a page opens at most one live connection per controller
-(the dashboard's cards and House view share it), others show "watched elsewhere" with *Watch here*, and the
+(the dashboard's cards and Layout view share it), others show "watched elsewhere" with *Watch here*, and the
 live view is dropped while a page is hidden or scrolled away.
 
 Studio writes (scenes, playlists, custom effects, favorites) take a short lock on the controller
