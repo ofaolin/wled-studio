@@ -102,7 +102,7 @@ function setPoweredOff(off) {
   if (off === studioPoweredOff) return;
   studioPoweredOff = off;
   if (off) {
-    dropWs();
+    dropWs(); renderLivePause();   // dropWs skips onclose, so update the live label here
     showStartupError(poweredOffError());
     status(`${CTL_NAME || "The controller"} is powered off`);
   } else {
